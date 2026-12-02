@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { type ReactNode, useMemo } from "react"
-import { CalendarClock, Download, Newspaper, RefreshCw } from "lucide-react"
+import { CalendarClock, ChevronDown, Download, Newspaper, RefreshCw } from "lucide-react"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 
@@ -59,6 +59,152 @@ function Fundamentals({ info }: { info: StockInfo }) {
         </div>
       ))}
     </dl>
+  )
+}
+
+interface IDXIssuerDetails {
+  symbol: string
+  name: string
+  idx_profile?: Record<string, unknown>
+  idx_sections?: Record<string, unknown[]>
+  source_url: string
+  updated_at: string
+}
+interface IDXIssuerResponse { companies: IDXIssuerDetails[]; source: string; source_url: string; updated_at: string }
+
+const IDX_FIELD_LABELS: Record<string, string> = {
+  KodeEmiten: "Kode saham", NamaEmiten: "Nama emiten", Sektor: "Sektor", SubSektor: "Subsektor",
+  Industri: "Industri", SubIndustri: "Subindustri", KegiatanUsahaUtama: "Kegiatan usaha utama",
+  Alamat: "Alamat", Telp: "Telepon", Telepon: "Telepon", Fax: "Faks", Email: "Email",
+  Website: "Situs web", NPWP: "NPWP", PapanPencatatan: "Papan pencatatan",
+  TanggalPencatatan: "Tanggal pencatatan", Logo: "Logo BEI", Nama: "Nama", Persentase: "Persentase",
+  Jumlah: "Jumlah saham", Kategori: "Kategori", Pengendali: "Pengendali", Jabatan: "Jabatan",
+  Afiliasi: "Afiliasi", Independen: "Independen", BidangUsaha: "Bidang usaha",
+  StatusOperasi: "Status operasi", Lokasi: "Lokasi", Kepemilikan: "Kepemilikan",
+}
+
+function idxFieldLabel(key: string) {
+  return IDX_FIELD_LABELS[key] ?? key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/^./, (letter) => letter.toUpperCase())
+}
+
+function idxValue(value: unknown): string {
+  if (value == null || value === "") return "–"
+  if (typeof value === "boolean") return value ? "Ya" : "Tidak"
+  if (typeof value === "object") return JSON.stringify(value)
+  return String(value)
+}
+
+function recordTitle(record: Record<string, unknown>, fallback: string) {
+  const titleKey = Object.keys(record).find((key) => ["nama", "name", "namaemiten", "namapemegang", "jabatan"].includes(key.toLocaleLowerCase("id-ID")))
+  return titleKey ? idxValue(record[titleKey]) : fallback
+}
+
+function sectionGroup(key: string) {
+  const normalized = key.toLocaleLowerCase("id-ID")
+  if (["pemegang", "shareholder", "saham"].some((term) => normalized.includes(term))) return "holders"
+  if (["direktur", "komisaris", "audit", "sekretaris", "board", "management"].some((term) => normalized.includes(term))) return "governance"
+  if (["anakperusahaan", "subsidiar", "affiliat"].some((term) => normalized.includes(term))) return "subsidiaries"
+  if (["obligasi", "bond", "dividen", "dividend", "waran"].some((term) => normalized.includes(term))) return "corporate"
+  return "other"
+}
+
+function IDXDataCard({ symbol }: { symbol: string }) {
+  const { data, error, isLoading } = useQuery({
+    queryKey: ["idx-company-profile", symbol],
+    queryFn: () => api.get<IDXIssuerResponse>(`/api/ownership?symbols=${encodeURIComponent(symbol)}`),
+    staleTime: 12 * 60 * 60_000,
+  })
+  const company = data?.companies[0]
+  const fields = Object.entries(company?.idx_profile ?? {}).filter(([, value]) => value != null && value !== "")
+  const sections = Object.entries(company?.idx_sections ?? {}).filter(([, rows]) => Array.isArray(rows) && rows.length > 0)
+  const profile = company?.idx_profile ?? {}
+  const findProfileField = (matcher: RegExp) => fields.find(([key]) => matcher.test(key.toLocaleLowerCase("id-ID")))
+  const featuredFields = [
+    ["Klasifikasi", findProfileField(/^sektor$/i), findProfileField(/^subsektor$|^subsektorusaha$/i), findProfileField(/^industri$|^subindustri$/i)],
+    ["Pencatatan", findProfileField(/papanpencatatan|listingboard/i), findProfileField(/tanggalpencatatan|tanggallisting|listingdate/i)],
+    ["Kegiatan usaha", findProfileField(/kegiatanusahautama|kegiatanusaha|mainbusiness/i)],
+    ["Alamat", findProfileField(/^alamat$|alamatkantor|address/i)],
+    ["Kontak", findProfileField(/^(telp|telepon|phone|email|fax)$/i), findProfileField(/website|situs/i)],
+  ] as const
+  const featuredKeys = new Set(featuredFields.flatMap(([, ...items]) => items.flatMap((item) => item ? [item[0]] : [])))
+  const extraProfileFields = fields.filter(([key]) => !featuredKeys.has(key) && !["logo", "kodeemiten", "namaemiten"].includes(key.toLocaleLowerCase("id-ID")))
+  const sectionGroups = [
+    ["governance", "Pengurus & tata kelola"],
+    ["holders", "Pemegang saham"],
+    ["subsidiaries", "Anak perusahaan & afiliasi"],
+    ["corporate", "Aksi korporasi & efek lain"],
+    ["other", "Data BEI lainnya"],
+  ] as const
+
+  return (
+    <Card className="mt-4">
+      <CardHeader>
+        <CardTitle>Data emiten BEI</CardTitle>
+        <CardDescription>Profil resmi dan seluruh bagian data yang tersedia dari BEI untuk {symbol}.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        {error ? <ErrorState error={error} title="Data profil BEI tidak tersedia" /> : isLoading || !company ? <LoadingRows rows={5} /> : <>
+          {featuredFields.some(([, ...items]) => items.some(Boolean)) && <dl className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {featuredFields.map(([group, ...items]) => {
+              const available = items.filter((item): item is [string, unknown] => Boolean(item))
+              if (!available.length) return null
+              return <div key={group} className="min-w-0 rounded-lg bg-muted/50 p-3">
+                <dt className="text-xs font-medium text-muted-foreground">{group}</dt>
+                <dd className="mt-1 space-y-1 break-words text-sm font-medium">{available.map(([key, value]) => <div key={key}>{idxValue(value)}</div>)}</dd>
+              </div>
+            })}
+          </dl>}
+
+          {extraProfileFields.length > 0 && <details className="group rounded-lg border">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              Rincian profil lainnya <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+            </summary>
+            <dl className="grid min-w-0 gap-3 border-t p-4 sm:grid-cols-2">
+              {extraProfileFields.map(([key, value]) => <div key={key} className="min-w-0"><dt className="text-xs text-muted-foreground">{idxFieldLabel(key)}</dt><dd className="mt-1 break-words text-sm font-medium">{idxValue(value)}</dd></div>)}
+              {typeof profile.Logo === "string" && <div><dt className="text-xs text-muted-foreground">Logo resmi</dt><dd className="mt-1 text-sm"><a href={profile.Logo.startsWith("http") ? profile.Logo : `https://www.idx.co.id${profile.Logo}`} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Buka logo BEI</a></dd></div>}
+            </dl>
+          </details>}
+
+          {sections.length > 0 && <div className="space-y-2 border-t pt-4">
+            <h3 className="text-sm font-semibold">Data lain dari BEI</h3>
+            <div className="space-y-2">
+              {sectionGroups.map(([groupId, title]) => {
+                const groupSections = sections.filter(([key]) => sectionGroup(key) === groupId)
+                if (!groupSections.length) return null
+                const count = groupSections.reduce((sum, [, rows]) => sum + rows.length, 0)
+                return <details key={groupId} className="group rounded-lg border">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    <span>{title}<span className="ml-2 text-xs font-normal text-muted-foreground">{count} data</span></span>
+                    <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
+                  </summary>
+                  <div className="space-y-4 border-t p-4">
+                    {groupSections.map(([key, rows]) => <section key={key} className="min-w-0">
+                      {groupSections.length > 1 && <h4 className="mb-2 text-xs font-medium text-muted-foreground">{idxFieldLabel(key)}</h4>}
+                      <div className="max-h-96 divide-y overflow-y-auto rounded-md border">
+                        {rows.map((row, index) => {
+                          const record = row && typeof row === "object" && !Array.isArray(row) ? row as Record<string, unknown> : { Data: row }
+                          const entries = Object.entries(record).filter(([, value]) => value != null && value !== "")
+                          return <article key={`${key}-${index}`} className="min-w-0 px-3 py-3">
+                            <h5 className="mb-2 break-words text-sm font-medium">{recordTitle(record, `${idxFieldLabel(key)} ${index + 1}`)}</h5>
+                            <dl className="grid min-w-0 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+                              {entries.filter(([field]) => field.toLocaleLowerCase("id-ID") !== "nama" && field.toLocaleLowerCase("id-ID") !== "name").map(([field, value]) => <div key={field} className="min-w-0"><dt className="text-[11px] text-muted-foreground">{idxFieldLabel(field)}</dt><dd className="break-words text-xs font-medium">{idxValue(value)}</dd></div>)}
+                            </dl>
+                          </article>
+                        })}
+                      </div>
+                    </section>)}
+                  </div>
+                </details>
+              })}
+            </div>
+          </div>}
+          {fields.length === 0 && sections.length === 0 && <EmptyState>BEI belum menyediakan rincian profil untuk emiten ini.</EmptyState>}
+          <div className="border-t pt-3 text-xs text-muted-foreground">
+            Sumber: <a href={company.source_url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4 hover:text-foreground">Profil perusahaan BEI</a> · diperbarui {dateLabel(company.updated_at)}
+          </div>
+        </>}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -495,6 +641,8 @@ export function AnalyzePage() {
           )}
         </CardContent>
       </Card>
+
+      <IDXDataCard symbol={symbol} />
     </>
   )
 }

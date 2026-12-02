@@ -65,6 +65,13 @@ def _company_details(symbol: str) -> dict[str, Any]:
                 "name": str(profile.get("NamaEmiten") or symbol).strip(),
                 "sector": str(profile.get("Sektor") or "").strip() or None,
                 "logo_url": f"{IDX_BASE}{profile['Logo']}" if profile.get("Logo") else None,
+                # Keep all non-empty profile fields and data collections returned by
+                # IDX so the stock detail page can show everything available there.
+                "idx_profile": {key: value for key, value in profile.items() if value not in (None, "", [], {})},
+                "idx_sections": {
+                    key: value for key, value in payload.items()
+                    if key.casefold() != "profiles" and isinstance(value, list) and value
+                },
                 "shareholders": [
                     {
                         "name": str(holder.get("Nama") or "").strip(),
