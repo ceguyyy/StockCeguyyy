@@ -10,6 +10,10 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+PROVIDER_9ROUTER = "9router"
+PROVIDER_GEMINI = "gemini"
+DEFAULT_9ROUTER_BASE_URL = "http://localhost:20128/v1"
+
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
@@ -30,14 +34,25 @@ class Settings(BaseSettings):
     firecrawl_api_key: str = Field(default="", alias="FIRECRAWL_API_KEY")
     tavily_api_key: str = Field(default="", alias="TAVILY_API_KEY")
 
-    # Model settings
-    model: str = Field(default="gemini-3-flash-preview", description="Default LLM model")
+    # LLM provider: "9router" (OpenAI-compatible local router) or "gemini"
+    llm_provider: str = Field(default=PROVIDER_9ROUTER, description="LLM provider")
+    ninerouter_base_url: str = Field(
+        default=DEFAULT_9ROUTER_BASE_URL, alias="NINEROUTER_BASE_URL"
+    )
+    ninerouter_api_key: str = Field(default="", alias="NINEROUTER_API_KEY")
+    llm_timeout: float = Field(default=120.0, description="LLM request timeout (s)")
+
+    # Model settings (for 9router use an id from `stockai llm models`)
+    model: str = Field(default="", description="Default LLM model")
 
     # Database
     db_path: str = Field(default="data/stockai.db", description="SQLite database path")
 
     # Cache
     cache_ttl: int = Field(default=900, description="Cache TTL in seconds")
+    price_store: bool = Field(
+        default=True, description="Store fetched daily prices in the local DB and reuse them"
+    )
 
     # Logging
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(default="INFO")
@@ -47,8 +62,8 @@ class Settings(BaseSettings):
 
     @property
     def project_root(self) -> Path:
-        """Get project root directory."""
-        return Path(__file__).parent.parent.parent.parent
+        """Get project root directory (src/stockai/config.py -> repo root)."""
+        return Path(__file__).resolve().parents[2]
 
     @property
     def db_full_path(self) -> Path:
@@ -66,6 +81,19 @@ class Settings(BaseSettings):
     def has_google_api(self) -> bool:
         """Check if Google API key is configured."""
         return bool(self.google_api_key)
+
+    @property
+    def uses_9router(self) -> bool:
+        """True when LLM calls go through 9router."""
+        return self.llm_provider == PROVIDER_9ROUTER
+
+    @property
+    def has_llm(self) -> bool:
+        """True when the selected provider has what it needs to make calls."""
+        if self.uses_9router:
+            # 9router ids are always "<provider>/<model>", e.g. cc/claude-sonnet-5-5
+            return "/" in self.model
+        return self.has_google_api
 
     @property
     def has_openai_api(self) -> bool:

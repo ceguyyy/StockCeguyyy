@@ -397,3 +397,45 @@ class AutopilotValidation(Base):
     def __repr__(self) -> str:
         status = "APPROVED" if self.is_approved else "REJECTED"
         return f"<AutopilotValidation(symbol='{self.symbol}', {status})>"
+
+
+class PriceCoverage(Base):
+    """Date range of daily prices already fetched and stored locally for a symbol.
+
+    Days inside [start_date, end_date] are served from stock_prices without
+    calling Yahoo again. end_date never includes the day of fetching, so an
+    unfinished trading day is always re-fetched.
+    """
+
+    __tablename__ = "price_coverage"
+
+    id = Column(Integer, primary_key=True)
+    symbol = Column(String(10), unique=True, nullable=False, index=True)
+    start_date = Column(DateTime, nullable=False)
+    end_date = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def __repr__(self) -> str:
+        return f"<PriceCoverage({self.symbol} {self.start_date:%Y-%m-%d}..{self.end_date:%Y-%m-%d})>"
+
+
+class BackdateAnalysis(Base):
+    """A saved 'as of date' analysis of one stock."""
+
+    __tablename__ = "backdate_analyses"
+
+    id = Column(Integer, primary_key=True)
+    symbol = Column(String(10), nullable=False)
+    as_of_date = Column(DateTime, nullable=False)  # requested date
+    trading_date = Column(DateTime, nullable=False)  # last trading day <= as_of_date
+    close = Column(Float, nullable=False)
+    signal = Column(String(20), nullable=False)
+    result_json = Column(Text, nullable=False)  # full BackdateResult as JSON
+    ai_summary = Column(Text)
+    ai_model = Column(String(100))
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (Index("ix_backdate_symbol_date", "symbol", "as_of_date"),)
+
+    def __repr__(self) -> str:
+        return f"<BackdateAnalysis({self.symbol} as of {self.as_of_date:%Y-%m-%d}: {self.signal})>"

@@ -27,22 +27,21 @@ def _get_gemini_llm():
     global _llm
     if _llm is None:
         settings = get_settings()
-        if not settings.has_google_api:
-            logger.warning("GOOGLE_API_KEY not set, Gemini sentiment unavailable")
+        if not settings.has_llm:
+            logger.warning("No LLM configured (run `stockai llm setup`), LLM sentiment unavailable")
             return None
 
         try:
-            from langchain_google_genai import ChatGoogleGenerativeAI
+            from stockai.llm import create_chat_model
 
-            _llm = ChatGoogleGenerativeAI(
-                model="gemini-2.0-flash",
-                google_api_key=settings.google_api_key,
+            _llm = create_chat_model(
                 temperature=0.1,  # Low temperature for consistent analysis
-                max_output_tokens=500,
+                max_tokens=500,
+                gemini_model="gemini-2.0-flash",
             )
-            logger.info("Loaded Gemini LLM for sentiment analysis")
+            logger.info("Loaded LLM for sentiment analysis (%s)", settings.llm_provider)
         except Exception as e:
-            logger.warning(f"Could not load Gemini LLM: {e}")
+            logger.warning(f"Could not load LLM: {e}")
             return None
     return _llm
 
@@ -87,7 +86,8 @@ class GeminiSentimentAnalyzer:
 
     def __init__(self):
         """Initialize Gemini sentiment analyzer."""
-        self._model_name = "gemini-2.0-flash"
+        settings = get_settings()
+        self._model_name = settings.model if settings.uses_9router else "gemini-2.0-flash"
         self._fallback = None  # Lazy load fallback
 
     def _get_fallback_analyzer(self):

@@ -311,7 +311,7 @@ class TestTradingState:
 class TestTradingOrchestrator:
     """Test trading orchestrator."""
 
-    @patch("stockai.agents.orchestrator.ChatGoogleGenerativeAI")
+    @patch("stockai.agents.orchestrator.create_chat_model")
     @patch("stockai.agents.orchestrator.get_settings")
     def test_orchestrator_initialization(self, mock_settings, mock_llm):
         """Test orchestrator initializes correctly."""
@@ -326,7 +326,7 @@ class TestTradingOrchestrator:
         assert orchestrator.llm is not None
         assert len(orchestrator.agents) == 7
 
-    @patch("stockai.agents.orchestrator.ChatGoogleGenerativeAI")
+    @patch("stockai.agents.orchestrator.create_chat_model")
     @patch("stockai.agents.orchestrator.get_settings")
     def test_orchestrator_agents_initialized(self, mock_settings, mock_llm):
         """Test all agents are initialized."""
@@ -349,7 +349,7 @@ class TestTradingOrchestrator:
 
         assert set(orchestrator.agents.keys()) == expected_agents
 
-    @patch("stockai.agents.orchestrator.ChatGoogleGenerativeAI")
+    @patch("stockai.agents.orchestrator.create_chat_model")
     @patch("stockai.agents.orchestrator.get_settings")
     def test_extract_score(self, mock_settings, mock_llm):
         """Test score extraction from analysis text."""
@@ -366,7 +366,7 @@ class TestTradingOrchestrator:
         assert orchestrator._extract_score("Technical Score: 6.5") == 6.5
         assert orchestrator._extract_score("No score here") is None
 
-    @patch("stockai.agents.orchestrator.ChatGoogleGenerativeAI")
+    @patch("stockai.agents.orchestrator.create_chat_model")
     @patch("stockai.agents.orchestrator.get_settings")
     def test_calculate_composite_score(self, mock_settings, mock_llm):
         """Test composite score calculation."""
@@ -404,7 +404,7 @@ class TestTradingOrchestrator:
         # Score should be weighted average
         assert 6.0 <= score <= 9.0
 
-    @patch("stockai.agents.orchestrator.ChatGoogleGenerativeAI")
+    @patch("stockai.agents.orchestrator.create_chat_model")
     @patch("stockai.agents.orchestrator.get_settings")
     def test_count_agents_executed(self, mock_settings, mock_llm):
         """Test counting executed agents."""
@@ -447,7 +447,7 @@ class TestTradingOrchestrator:
 class TestFactoryFunctions:
     """Test factory functions."""
 
-    @patch("stockai.agents.orchestrator.ChatGoogleGenerativeAI")
+    @patch("stockai.agents.orchestrator.create_chat_model")
     @patch("stockai.agents.orchestrator.get_settings")
     def test_create_trading_orchestrator(self, mock_settings, mock_llm):
         """Test creating orchestrator via factory."""
@@ -461,7 +461,7 @@ class TestFactoryFunctions:
         assert orchestrator is not None
         assert len(orchestrator.agents) == 7
 
-    @patch("stockai.agents.orchestrator.ChatGoogleGenerativeAI")
+    @patch("stockai.agents.orchestrator.create_chat_model")
     @patch("stockai.agents.orchestrator.get_settings")
     def test_create_trading_orchestrator_with_model(self, mock_settings, mock_llm):
         """Test creating orchestrator with custom model."""

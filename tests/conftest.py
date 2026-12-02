@@ -19,6 +19,13 @@ def isolate_database():
     from stockai.data.database import DatabaseManager
     from stockai import config as config_module
 
+    # Tests mock yfinance; never let mocked prices land in the local price store.
+    # Tests of the store itself turn it back on with a temporary database.
+    original_price_store = os.environ.get("STOCKAI_PRICE_STORE")
+    os.environ["STOCKAI_PRICE_STORE"] = "false"
+    from stockai.data import price_store as price_store_module
+    price_store_module.reset_price_store()
+
     # Clear the settings cache so new env vars are picked up
     config_module.get_settings.cache_clear()
 
@@ -50,6 +57,12 @@ def isolate_database():
 
     # Clear settings cache again for next test
     config_module.get_settings.cache_clear()
+
+    price_store_module.reset_price_store()
+    if original_price_store is None:
+        os.environ.pop("STOCKAI_PRICE_STORE", None)
+    else:
+        os.environ["STOCKAI_PRICE_STORE"] = original_price_store
 
     # Restore original env var
     if original_db_path is not None:

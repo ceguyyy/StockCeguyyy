@@ -10,6 +10,7 @@ import logging
 import re
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
 import feedparser
 import requests
@@ -17,6 +18,7 @@ from bs4 import BeautifulSoup
 
 from stockai.config import get_settings
 from stockai.core.sentiment.models import NewsArticle
+from stockai.data.usage import get_usage_tracker
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +62,7 @@ class NewsAggregator:
 
     # Indonesian financial news sources
     KONTAN_SEARCH_URL = "https://www.kontan.co.id/search/?search={query}"
-    BISNIS_SEARCH_URL = "https://www.bisnis.com/index.php/search?q={query}"
+    BISNIS_SEARCH_URL = "https://search.bisnis.com/?q={query}"
     CNBC_SEARCH_URL = "https://www.cnbcindonesia.com/search?query={query}"
     DETIK_SEARCH_URL = "https://www.detik.com/search/searchall?query={query}&siteid=3"  # siteid=3 = finance
 
@@ -187,6 +189,7 @@ class NewsAggregator:
 
         try:
             feed = feedparser.parse(url)
+            get_usage_tracker().record_feed("google_news", feed)
 
             for entry in feed.entries[:max_articles]:
                 title = entry.get("title", "")
@@ -243,6 +246,7 @@ class NewsAggregator:
             # Yahoo Finance news RSS
             url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={yahoo_symbol}"
             feed = feedparser.parse(url)
+            get_usage_tracker().record_feed("yahoo_news", feed)
 
             for entry in feed.entries[:max_articles]:
                 title = entry.get("title", "")
@@ -289,8 +293,9 @@ class NewsAggregator:
         articles = []
 
         try:
-            response = self._session.get(url, timeout=self._timeout)
-            response.raise_for_status()
+            with get_usage_tracker().track("kontan"):
+                response = self._session.get(url, timeout=self._timeout)
+                response.raise_for_status()
 
             soup = BeautifulSoup(response.text, "html.parser")
 
@@ -344,61 +349,47 @@ class NewsAggregator:
         symbol: str,
         max_articles: int = 5,
     ) -> list[NewsArticle]:
-        """Fetch news from Bisnis.com.
+        """Fetch news from the Bisnis.com search page (search.bisnis.com/?q=BMRI).
 
-        Args:
-            symbol: Stock symbol
-            max_articles: Maximum articles to fetch
-
-        Returns:
-            List of NewsArticle
+        The results are server-rendered: each item has an h4.artTitle, a
+        div.artDate like "02 December 2026 08:15 WIB", and a link that goes
+        through search.bisnis.com/link?url=<article url>.
         """
         symbol = symbol.upper().replace(".JK", "")
-        company_name = self.IDX_COMPANY_NAMES.get(symbol, symbol)
-        query = f"{symbol} {company_name}".replace(" ", "+")
-        url = self.BISNIS_SEARCH_URL.format(query=query)
-
-        articles = []
+        url = self.BISNIS_SEARCH_URL.format(query=quote_plus(symbol))
+        articles: list[NewsArticle] = []
 
         try:
-            response = self._session.get(url, timeout=self._timeout)
-            response.raise_for_status()
+            with get_usage_tracker().track("bisnis"):
+                response = self._session.get(url, timeout=self._timeout)
+                response.raise_for_status()
 
             soup = BeautifulSoup(response.text, "html.parser")
-
-            # Bisnis.com search results structure
-            news_items = soup.select("div.col-sm-8 article, div.list-news li, div.search-result-item")[:max_articles]
-
-            for item in news_items:
-                title_elem = item.select_one("h4 a, h3 a, h2 a, a.title")
-                if not title_elem:
+            seen: set[str] = set()
+            for item in soup.select("div.artItem"):
+                if len(articles) >= max_articles:
+                    break
+                title_elem = item.select_one("h4.artTitle")
+                link_elem = item.select_one("a.artLink[href]")
+                if not title_elem or not link_elem:
                     continue
+                title = title_elem.get_text(" ", strip=True)
+                link = self._bisnis_article_url(link_elem["href"])
+                if len(title) <= 10 or link in seen:
+                    continue
+                seen.add(link)
 
-                title = title_elem.get_text(strip=True)
-                link = title_elem.get("href", "")
-
-                if link and not link.startswith("http"):
-                    link = f"https://www.bisnis.com{link}"
-
-                content_elem = item.select_one("p, div.description, span.lead")
-                content = content_elem.get_text(strip=True) if content_elem else title
-
-                date_elem = item.select_one("span.date, time, div.time")
-                published_at = None
-                if date_elem:
-                    date_text = date_elem.get_text(strip=True)
-                    published_at = self._parse_indonesian_date(date_text)
-
-                if title and len(title) > 10:
-                    article = NewsArticle(
-                        title=title,
-                        content=content or title,
-                        source="Bisnis.com",
-                        url=link,
-                        published_at=published_at,
-                        symbol=symbol,
-                    )
-                    articles.append(article)
+                date_elem = item.select_one("div.artDate")
+                channel_elem = item.select_one("div.artChannel")
+                channel = channel_elem.get_text(strip=True) if channel_elem else ""
+                articles.append(NewsArticle(
+                    title=title,
+                    content=f"{channel}: {title}" if channel else title,
+                    source="Bisnis.com",
+                    url=link,
+                    published_at=self._parse_bisnis_date(date_elem.get_text(" ", strip=True) if date_elem else "", link),
+                    symbol=symbol,
+                ))
 
             logger.info(f"Fetched {len(articles)} articles from Bisnis.com for {symbol}")
 
@@ -406,6 +397,31 @@ class NewsAggregator:
             logger.warning(f"Error fetching Bisnis.com news: {e}")
 
         return articles
+
+    @staticmethod
+    def _bisnis_article_url(href: str) -> str:
+        """The article URL behind a search.bisnis.com/link?url=... redirect."""
+        target = parse_qs(urlparse(href).query).get("url")
+        return unquote(target[0]) if target else href
+
+    def _parse_bisnis_date(self, text: str, link: str) -> datetime | None:
+        """Bisnis.com dates: "02 December 2026 08:15 WIB", else the /read/YYYYMMDD/ part of the URL."""
+        cleaned = re.sub(r"s*WIBs*$", "", text).strip()
+        for fmt in ("%d %B %Y %H:%M", "%d %B %Y"):
+            try:
+                return datetime.strptime(cleaned, fmt)
+            except ValueError:
+                pass
+        parsed = self._parse_indonesian_date(cleaned) if cleaned else None
+        if parsed:
+            return parsed
+        match = re.search(r"/read/(d{8})/", link)
+        if match:
+            try:
+                return datetime.strptime(match.group(1), "%Y%m%d")
+            except ValueError:
+                return None
+        return None
 
     def fetch_cnbc_indonesia_news(
         self,
@@ -429,8 +445,9 @@ class NewsAggregator:
         articles = []
 
         try:
-            response = self._session.get(url, timeout=self._timeout)
-            response.raise_for_status()
+            with get_usage_tracker().track("cnbc"):
+                response = self._session.get(url, timeout=self._timeout)
+                response.raise_for_status()
 
             soup = BeautifulSoup(response.text, "html.parser")
 
@@ -497,8 +514,9 @@ class NewsAggregator:
         articles = []
 
         try:
-            response = self._session.get(url, timeout=self._timeout)
-            response.raise_for_status()
+            with get_usage_tracker().track("detik"):
+                response = self._session.get(url, timeout=self._timeout)
+                response.raise_for_status()
 
             soup = BeautifulSoup(response.text, "html.parser")
 
@@ -645,14 +663,15 @@ class NewsAggregator:
 
         try:
             # Use Firecrawl search with Indonesian financial sites
-            search_result = client.search(
-                query=query,
-                limit=max_articles,
-                scrape_options={
-                    "formats": ["markdown"],
-                    "onlyMainContent": True,
-                },
-            )
+            with get_usage_tracker().track("firecrawl"):
+                search_result = client.search(
+                    query=query,
+                    limit=max_articles,
+                    scrape_options={
+                        "formats": ["markdown"],
+                        "onlyMainContent": True,
+                    },
+                )
 
             if not search_result or "data" not in search_result:
                 return []
@@ -731,19 +750,20 @@ class NewsAggregator:
         # Supplement with RSS feeds for broader coverage
         google_articles = self.fetch_google_news(symbol, max_articles=10)
         yahoo_articles = self.fetch_yahoo_news(symbol, max_articles=5)
+        # Bisnis.com search is reliable and searches by ticker, so it always runs.
+        bisnis_articles = self.fetch_bisnis_news(symbol, max_articles=5)
         all_articles.extend(google_articles)
         all_articles.extend(yahoo_articles)
+        all_articles.extend(bisnis_articles)
 
         # If Firecrawl didn't return enough, use fallback scrapers
         if len(firecrawl_articles) < 5:
             logger.debug("Firecrawl returned few articles, using fallback scrapers")
             kontan_articles = self.fetch_kontan_news(symbol, max_articles=3)
-            bisnis_articles = self.fetch_bisnis_news(symbol, max_articles=3)
             cnbc_articles = self.fetch_cnbc_indonesia_news(symbol, max_articles=3)
             detik_articles = self.fetch_detik_finance_news(symbol, max_articles=3)
 
             all_articles.extend(kontan_articles)
-            all_articles.extend(bisnis_articles)
             all_articles.extend(cnbc_articles)
             all_articles.extend(detik_articles)
 
@@ -815,6 +835,7 @@ class NewsAggregator:
 
             try:
                 feed = feedparser.parse(url)
+                get_usage_tracker().record_feed("google_news", feed)
 
                 for entry in feed.entries[:5]:
                     title = entry.get("title", "")

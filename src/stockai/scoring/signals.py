@@ -114,6 +114,12 @@ class SignalGenerator:
     DEFAULT_STOP_LOSS_PCT = 0.08  # 8% below entry
     DEFAULT_TARGET_PCT = 0.15  # 15% above entry
 
+    # Momentum / RSI levels that confirm or veto a signal
+    MOMENTUM_STRONG = 70
+    MOMENTUM_WEAK = 30
+    RSI_OVERBOUGHT = 70
+    RSI_OVERSOLD = 30
+
     def __init__(
         self,
         stop_loss_pct: float = DEFAULT_STOP_LOSS_PCT,
@@ -127,6 +133,26 @@ class SignalGenerator:
         """
         self.stop_loss_pct = stop_loss_pct
         self.target_pct = target_pct
+
+    @classmethod
+    def from_profile(cls, profile: Any) -> "SignalGenerator":
+        """A generator using a judgment profile's thresholds, rules and risk levels
+        (stockai.core.judgment.JudgmentProfile)."""
+        gen = cls(
+            stop_loss_pct=profile.risk.stop_loss_pct / 100,
+            target_pct=profile.risk.target_pct / 100,
+        )
+        gen.EXCELLENT_THRESHOLD = profile.thresholds.strong_buy
+        gen.GOOD_THRESHOLD = profile.thresholds.buy
+        gen.POOR_THRESHOLD = profile.thresholds.hold
+        gen.FAIR_THRESHOLD = max(profile.thresholds.hold, min(gen.FAIR_THRESHOLD, profile.thresholds.buy))
+        gen.SIGNIFICANT_INCREASE = profile.rules.score_swing
+        gen.SIGNIFICANT_DECREASE = profile.rules.score_swing
+        gen.MOMENTUM_STRONG = profile.rules.momentum_strong
+        gen.MOMENTUM_WEAK = profile.rules.momentum_weak
+        gen.RSI_OVERBOUGHT = profile.rules.rsi_overbought
+        gen.RSI_OVERSOLD = profile.rules.rsi_oversold
+        return gen
 
     def generate_signal(
         self,
@@ -175,21 +201,21 @@ class SignalGenerator:
 
         # 3. Momentum confirmation
         if momentum_score is not None:
-            if momentum_score >= 70 and base_signal in [SignalType.BUY, SignalType.STRONG_BUY]:
+            if momentum_score >= self.MOMENTUM_STRONG and base_signal in [SignalType.BUY, SignalType.STRONG_BUY]:
                 confidence_adjustments.append(10)
                 reasons.append(SignalReason.MOMENTUM_POSITIVE)
-            elif momentum_score <= 30:
+            elif momentum_score <= self.MOMENTUM_WEAK:
                 confidence_adjustments.append(-10)
                 reasons.append(SignalReason.MOMENTUM_NEGATIVE)
 
         # 4. RSI overbought/oversold
         if rsi is not None:
-            if rsi >= 70:
+            if rsi >= self.RSI_OVERBOUGHT:
                 reasons.append(SignalReason.OVERBOUGHT)
                 if base_signal == SignalType.BUY:
                     base_signal = SignalType.HOLD
                     confidence_adjustments.append(-15)
-            elif rsi <= 30:
+            elif rsi <= self.RSI_OVERSOLD:
                 reasons.append(SignalReason.OVERSOLD)
                 if base_signal == SignalType.SELL:
                     base_signal = SignalType.HOLD
@@ -252,14 +278,14 @@ class SignalGenerator:
         Returns:
             Base confidence 0-100
         """
-        # Higher scores = higher confidence
-        if score >= 80:
+        # Higher scores = higher confidence (bands follow the signal thresholds)
+        if score >= self.EXCELLENT_THRESHOLD:
             return 85
-        elif score >= 70:
+        elif score >= self.GOOD_THRESHOLD:
             return 70
-        elif score >= 60:
+        elif score >= self.FAIR_THRESHOLD:
             return 55
-        elif score >= 50:
+        elif score >= self.POOR_THRESHOLD:
             return 40
         else:
             return 70  # High confidence in sell signal for bad stocks

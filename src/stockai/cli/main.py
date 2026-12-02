@@ -17,6 +17,8 @@ from stockai.core.predictor import EnsemblePredictor
 from stockai.data.database import init_database, get_db
 from stockai.data.sources.yahoo import YahooFinanceSource
 from stockai.data.sources.idx import IDXIndexSource, get_idx30, get_lq45
+from stockai.cli.llm_cmd import llm_app, require_llm
+from stockai.cli.backdate_cmd import backdate, backdate_history, prices_app
 
 # Initialize Typer app
 app = typer.Typer(
@@ -27,6 +29,10 @@ app = typer.Typer(
 )
 
 console = Console()
+app.add_typer(llm_app, name="llm")
+app.command("backdate")(backdate)
+app.command("backdate-history")(backdate_history)
+app.add_typer(prices_app, name="prices")
 
 
 def version_callback(value: bool) -> None:
@@ -153,7 +159,7 @@ def config() -> None:
     table.add_row(
         "Google API",
         "***" + settings.google_api_key[-4:] if settings.has_google_api else "Not set",
-        "✓" if settings.has_google_api else "✗",
+        "✓" if settings.has_google_api else ("○" if settings.uses_9router else "✗"),
     )
     table.add_row(
         "Firecrawl API",
@@ -172,7 +178,10 @@ def config() -> None:
     )
 
     # Model settings
-    table.add_row("Model", settings.model, "✓")
+    table.add_row("LLM Provider", settings.llm_provider, "✓" if settings.has_llm else "✗")
+    if settings.uses_9router:
+        table.add_row("9router URL", settings.ninerouter_base_url, "✓")
+    table.add_row("Model", settings.model or "Not set", "✓" if settings.model else "✗")
     table.add_row("Default Index", settings.default_index, "✓")
     table.add_row("Log Level", settings.log_level, "✓")
     table.add_row("Cache TTL", f"{settings.cache_ttl}s", "✓")
@@ -337,10 +346,7 @@ def analyze(
     settings = get_settings()
 
     # Check API key
-    if not settings.has_google_api:
-        console.print("[red]Error:[/red] Google API key not configured.")
-        console.print("Set GOOGLE_API_KEY in your .env file or environment.")
-        raise typer.Exit(1)
+    require_llm(console)
 
     # Register tools
     register_stock_tools()
@@ -2359,10 +2365,7 @@ def agents_analyze(
     settings = get_settings()
 
     # Check API key
-    if not settings.has_google_api:
-        console.print("[red]Error:[/red] Google API key not configured.")
-        console.print("Set GOOGLE_API_KEY in your .env file or environment.")
-        raise typer.Exit(1)
+    require_llm(console)
 
     console.print(f"\n[bold]🤖 Multi-Agent Analysis: {symbol}[/bold]\n")
     console.print("[dim]Running 7 specialized agents for comprehensive analysis...[/dim]\n")
@@ -2459,9 +2462,7 @@ def agents_scan(
     index = index.upper()
     settings = get_settings()
 
-    if not settings.has_google_api:
-        console.print("[red]Error:[/red] Google API key not configured.")
-        raise typer.Exit(1)
+    require_llm(console)
 
     console.print(f"\n[bold]🔍 Scanning {index} for Opportunities[/bold]\n")
 
@@ -2518,9 +2519,7 @@ def agents_recommend(
     symbol = symbol.upper()
     settings = get_settings()
 
-    if not settings.has_google_api:
-        console.print("[red]Error:[/red] Google API key not configured.")
-        raise typer.Exit(1)
+    require_llm(console)
 
     console.print(f"\n[bold]💡 Getting Trading Recommendation: {symbol}[/bold]\n")
 
@@ -2601,9 +2600,7 @@ def agents_risk(
     symbol = symbol.upper()
     settings = get_settings()
 
-    if not settings.has_google_api:
-        console.print("[red]Error:[/red] Google API key not configured.")
-        raise typer.Exit(1)
+    require_llm(console)
 
     console.print(f"\n[bold]⚠️ Risk Assessment: {symbol}[/bold]\n")
 
@@ -2664,9 +2661,7 @@ def agents_daily(
 
     settings = get_settings()
 
-    if not settings.has_google_api:
-        console.print("[red]Error:[/red] Google API key not configured.")
-        raise typer.Exit(1)
+    require_llm(console)
 
     # Format capital for display
     if capital >= 1_000_000_000:
@@ -2796,9 +2791,7 @@ def agents_signal(
     symbol = symbol.upper()
     settings = get_settings()
 
-    if not settings.has_google_api:
-        console.print("[red]Error:[/red] Google API key not configured.")
-        raise typer.Exit(1)
+    require_llm(console)
 
     console.print(f"\n[bold]⚡ Quick Signal: {symbol}[/bold]\n")
 

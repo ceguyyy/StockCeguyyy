@@ -20,7 +20,7 @@ from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
-from langchain_google_genai import ChatGoogleGenerativeAI
+from stockai.llm import create_chat_model
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 
@@ -162,9 +162,17 @@ class TradingOrchestrator:
 
         logger.info(f"TradingOrchestrator initialized with {len(self.agents)} agents")
 
-    def _create_llm(self) -> ChatGoogleGenerativeAI:
-        """Create the orchestrator LLM."""
+    def _create_llm(self):
+        """Create the orchestrator LLM for the configured provider."""
         settings = get_settings()
+        if settings.uses_9router:
+            # An explicit --model override wins; the Gemini default in AgentConfig does not.
+            override = self.config.model if not self.config.model.startswith("gemini") else None
+            return create_chat_model(
+                model=override,
+                temperature=self.config.temperature,
+                max_tokens=self.config.max_tokens,
+            )
 
         # Extract model ID from config (e.g., "gemini/gemini-2.0-flash" -> "gemini-2.0-flash")
         model_id = self.config.model.split("/")[-1] if "/" in self.config.model else self.config.model
@@ -178,13 +186,14 @@ class TradingOrchestrator:
                 "thinking_level": self.config.thinking_level
             }
 
-        return ChatGoogleGenerativeAI(
+        return create_chat_model(
             model=model_id,
-            google_api_key=settings.google_api_key,
             temperature=self.config.temperature,
             max_tokens=self.config.max_tokens,
-            convert_system_message_to_human=True,
-            model_kwargs=generation_config if generation_config else None,
+            gemini_kwargs={
+                "convert_system_message_to_human": True,
+                "model_kwargs": generation_config if generation_config else None,
+            },
         )
 
     def _initialize_agents(self) -> dict[str, Any]:

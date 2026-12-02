@@ -7,8 +7,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Request, HTTPException, Query
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import APIRouter, HTTPException, Query
 
 from stockai import __version__
 from stockai.config import get_settings
@@ -41,7 +40,6 @@ logger = logging.getLogger(__name__)
 api_router = APIRouter(tags=["api"])
 
 # Pages Router
-pages_router = APIRouter(tags=["pages"])
 
 
 # ============ API ROUTES ============
@@ -56,6 +54,14 @@ async def api_status() -> dict:
     }
 
 
+@api_router.get("/usage")
+async def api_usage() -> dict:
+    """Requests this server made to Yahoo and the news sources (no official quotas exist)."""
+    from stockai.data.usage import get_usage_tracker
+
+    return get_usage_tracker().snapshot()
+
+
 @api_router.get("/stocks")
 async def list_stocks(
     index: str = Query("IDX30", description="Index to list (IDX30, LQ45)"),
@@ -68,6 +74,8 @@ async def list_stocks(
         stocks = idx_source.get_idx30_stocks(include_prices=include_prices)
     elif index.upper() == "LQ45":
         stocks = idx_source.get_lq45_stocks(include_prices=include_prices)
+    elif index.upper() == "JII70":
+        stocks = idx_source.get_jii70_stocks(include_prices=include_prices)
     else:
         raise HTTPException(status_code=400, detail=f"Unknown index: {index}")
 
@@ -174,15 +182,29 @@ async def get_portfolio_analytics() -> dict:
     return analysis
 
 
+SENTIMENT_CACHE_PREFIX = "sentiment"
+
+
 @api_router.get("/sentiment/{symbol}")
-@async_cached("sentiment")
 async def get_sentiment(
     symbol: str,
     days: int = Query(7, description="Days of news to analyze"),
+    refresh: bool = Query(False, description="Ignore the cached result and fetch news again"),
 ) -> dict:
-    """Get sentiment analysis for a stock."""
+    """Get sentiment analysis for a stock (cached; refresh=true fetches again)."""
     # Normalize symbol for consistent cache keys
     symbol = symbol.upper()
+    if refresh:
+        from stockai.data.cache import get_cache
+
+        cache = get_cache()
+        cache.delete(cache._make_key(SENTIMENT_CACHE_PREFIX, symbol, days))
+    return await _cached_sentiment(symbol, days)
+
+
+@async_cached(SENTIMENT_CACHE_PREFIX)
+async def _cached_sentiment(symbol: str, days: int) -> dict:
+    """Fetch news and score sentiment. Called positionally so the cache key is (symbol, days)."""
 
     from stockai.core.sentiment import SentimentAnalyzer, NewsAggregator
 
@@ -226,7 +248,6 @@ async def get_prediction(symbol: str) -> dict:
     model_dir = settings.project_root / "data" / "models"
     ensemble = EnsemblePredictor(
         xgboost_path=model_dir / "xgboost_v1.json",
-        lstm_path=model_dir / "lstm_v1.pt",
     )
 
     loaded = ensemble.load_models()
@@ -441,100 +462,6 @@ async def delete_watchlist_item_by_symbol(symbol: str) -> WatchlistDeleteRespons
     )
 
 
-# ============ PAGE ROUTES ============
-
-@pages_router.get("/", response_class=HTMLResponse)
-async def home_page(request: Request):
-    """Home page."""
-    templates = request.app.state.templates
-    return templates.TemplateResponse(
-        "index.html",
-        {
-            "request": request,
-            "title": "StockAI Dashboard",
-            "version": __version__,
-        },
-    )
-
-
-@pages_router.get("/stocks", response_class=HTMLResponse)
-async def stocks_page(request: Request):
-    """Stocks listing page."""
-    templates = request.app.state.templates
-
-    # Get stock list
-    idx_source = IDXIndexSource()
-    idx30 = idx_source.get_idx30_stocks(include_prices=True)
-
-    return templates.TemplateResponse(
-        "stocks.html",
-        {
-            "request": request,
-            "title": "Stock List",
-            "stocks": idx30,
-        },
-    )
-
-
-@pages_router.get("/analyze/{symbol}", response_class=HTMLResponse)
-async def analyze_page(request: Request, symbol: str):
-    """Stock analysis page."""
-    templates = request.app.state.templates
-
-    # Get stock info
-    idx_source = IDXIndexSource()
-    info = idx_source.get_stock_details(symbol.upper())
-
-    if not info:
-        raise HTTPException(status_code=404, detail=f"Stock {symbol} not found")
-
-    return templates.TemplateResponse(
-        "analyze.html",
-        {
-            "request": request,
-            "title": f"Analyze {symbol.upper()}",
-            "symbol": symbol.upper(),
-            "stock_info": info,
-        },
-    )
-
-
-@pages_router.get("/portfolio", response_class=HTMLResponse)
-async def portfolio_page(request: Request):
-    """Portfolio page."""
-    templates = request.app.state.templates
-
-    # Get portfolio data
-    init_database()
-    from stockai.core.portfolio import PnLCalculator
-
-    pnl_calc = PnLCalculator()
-    summary = pnl_calc.get_portfolio_summary()
-
-    return templates.TemplateResponse(
-        "portfolio.html",
-        {
-            "request": request,
-            "title": "Portfolio",
-            "portfolio": summary,
-        },
-    )
-
-
-@pages_router.get("/sentiment", response_class=HTMLResponse)
-async def sentiment_page(request: Request):
-    """Sentiment analysis page."""
-    templates = request.app.state.templates
-
-    return templates.TemplateResponse(
-        "sentiment.html",
-        {
-            "request": request,
-            "title": "Sentiment Analysis",
-        },
-    )
-
-
 @api_router.get("/predictions/accuracy")
 async def get_prediction_accuracy() -> dict:
     """Get overall prediction accuracy metrics.
@@ -686,7 +613,6 @@ async def export_stock_report(symbol: str) -> dict:
 
         ensemble = EnsemblePredictor(
             xgboost_path=model_dir / "xgboost_v1.json",
-            lstm_path=model_dir / "lstm_v1.pt",
         )
 
         if not df.empty and len(df) >= 50:

@@ -1,25 +1,17 @@
 """FastAPI Application for StockAI Web Dashboard.
 
-Provides web interface for stock analysis, portfolio management,
-and sentiment tracking.
+Serves the JSON API under /api and the React dashboard (src/stockai/web/static/app,
+built from frontend/) for every other path.
 """
 
 import logging
-from pathlib import Path
-from typing import Any
 
-from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from stockai import __version__
-from stockai.config import get_settings
 
 logger = logging.getLogger(__name__)
-
-# Get templates directory
-TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
 def create_app() -> FastAPI:
@@ -34,32 +26,36 @@ def create_app() -> FastAPI:
         version=__version__,
         docs_url="/api/docs",
         redoc_url="/api/redoc",
+        openapi_url="/api/openapi.json",
     )
 
-    # Setup templates
-    templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
-
-    # Store templates in app state
-    app.state.templates = templates
-
-    # Include routers
-    from stockai.web.routes import api_router, pages_router
+    from stockai.web.backdate_routes import backdate_api_router
+    from stockai.web.calendar_routes import calendar_api_router
+    from stockai.web.forecast_routes import forecast_api_router
+    from stockai.web.judgment_routes import judgment_api_router
+    from stockai.web.llm_routes import llm_api_router
+    from stockai.web.ownership_routes import ownership_api_router
+    from stockai.web.portfolio_routes import portfolio_api_router
+    from stockai.web.sector_routes import sector_api_router
+    from stockai.web.routes import api_router
+    from stockai.web.spa import mount_spa
 
     app.include_router(api_router, prefix="/api")
-    app.include_router(pages_router)
+    app.include_router(llm_api_router, prefix="/api")
+    app.include_router(backdate_api_router, prefix="/api")
+    app.include_router(forecast_api_router, prefix="/api")
+    app.include_router(portfolio_api_router, prefix="/api")
+    app.include_router(sector_api_router, prefix="/api")
+    app.include_router(ownership_api_router, prefix="/api")
+    app.include_router(judgment_api_router, prefix="/api")
+    app.include_router(calendar_api_router, prefix="/api")
 
-    # Exception handlers
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException):
-        if request.headers.get("accept") == "application/json":
-            return JSONResponse(
-                status_code=exc.status_code,
-                content={"error": exc.detail},
-            )
-        return templates.TemplateResponse(
-            "error.html",
-            {"request": request, "error": exc.detail, "status_code": exc.status_code},
+        return JSONResponse(
             status_code=exc.status_code,
+            content={"detail": exc.detail},
+            headers=getattr(exc, "headers", None),
         )
 
     @app.exception_handler(Exception)
@@ -67,13 +63,15 @@ def create_app() -> FastAPI:
         logger.error(f"Unhandled exception: {exc}", exc_info=True)
         return JSONResponse(
             status_code=500,
-            content={"error": "Internal server error"},
+            content={"detail": "Internal server error"},
         )
 
-    # Health check endpoint
     @app.get("/health")
     async def health_check():
         return {"status": "healthy", "version": __version__}
+
+    # Last: catch-all for client-side routes.
+    mount_spa(app)
 
     logger.info("StockAI Web Dashboard initialized")
     return app

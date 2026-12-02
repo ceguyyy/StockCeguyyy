@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
+from stockai.llm import create_chat_model
 from langgraph.graph import END, StateGraph
 
 from stockai.agent.prompts import (
@@ -81,29 +81,25 @@ class StockAIAgent:
 
         logger.info(f"StockAI Agent initialized with model: {self.model_name}")
 
-    def _create_llm(self) -> ChatGoogleGenerativeAI:
-        """Create the LangChain LLM instance.
-
-        Returns:
-            Configured ChatGoogleGenerativeAI instance
-        """
+    def _create_llm(self):
+        """Create the LangChain LLM instance for the configured provider."""
         settings = get_settings()
+        if settings.uses_9router:
+            return create_chat_model(
+                model=self.model_name, temperature=0.3, max_tokens=4096
+            )
 
-        # Map model names to Gemini model IDs
+        # Gemini: map friendly names to Gemini model IDs
         model_mapping = {
             "gemini-3-flash-preview": "gemini-2.0-flash",
             "gemini-flash": "gemini-2.0-flash",
             "gemini-pro": "gemini-pro",
         }
-
-        model_id = model_mapping.get(self.model_name, "gemini-2.0-flash")
-
-        return ChatGoogleGenerativeAI(
-            model=model_id,
-            google_api_key=settings.google_api_key,
+        return create_chat_model(
+            model=model_mapping.get(self.model_name, "gemini-2.0-flash"),
             temperature=0.3,
             max_tokens=4096,
-            convert_system_message_to_human=True,
+            gemini_kwargs={"convert_system_message_to_human": True},
         )
 
     def _build_workflow(self) -> StateGraph:

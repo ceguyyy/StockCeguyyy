@@ -1,4 +1,4 @@
-# StockAI
+# StockCeguyyy
 
 AI-Powered Indonesian Stock Analysis CLI - Your personal hedge fund toolkit for IDX investing.
 

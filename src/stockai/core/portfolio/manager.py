@@ -247,6 +247,77 @@ class PortfolioManager:
         else:
             return _execute(self._session)
 
+    def update_position(
+        self,
+        symbol: str,
+        shares: int,
+        avg_price: float,
+        purchase_date: datetime | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        """Correct a position in place (shares, average price, date, notes).
+
+        This is an edit, not a trade: no transaction is recorded.
+        """
+        if shares <= 0:
+            raise ValueError("Shares must be positive")
+        if avg_price <= 0:
+            raise ValueError("Price must be positive")
+
+        def _execute(session: Session) -> dict:
+            position = (
+                session.query(PortfolioItem)
+                .join(Stock)
+                .filter(Stock.symbol == symbol.upper())
+                .first()
+            )
+            if not position:
+                raise LookupError(f"No position found for {symbol}")
+            position.shares = shares
+            position.avg_price = Decimal(str(round(avg_price, 2)))
+            if purchase_date is not None:
+                position.purchase_date = purchase_date
+            position.notes = notes
+            position.updated_at = datetime.utcnow()
+            return {
+                "symbol": symbol.upper(),
+                "shares": position.shares,
+                "avg_price": float(position.avg_price),
+                "purchase_date": position.purchase_date.isoformat() if position.purchase_date else None,
+                "notes": position.notes,
+            }
+
+        if self._use_context_manager:
+            with session_scope() as session:
+                return _execute(session)
+        else:
+            return _execute(self._session)
+
+    def delete_position(self, symbol: str) -> bool:
+        """Delete a position and its transactions (e.g. one entered by mistake).
+
+        Returns:
+            True if a position was deleted, False if there was none
+        """
+
+        def _execute(session: Session) -> bool:
+            position = (
+                session.query(PortfolioItem)
+                .join(Stock)
+                .filter(Stock.symbol == symbol.upper())
+                .first()
+            )
+            if not position:
+                return False
+            session.delete(position)
+            return True
+
+        if self._use_context_manager:
+            with session_scope() as session:
+                return _execute(session)
+        else:
+            return _execute(self._session)
+
     def get_positions(self) -> list[dict[str, Any]]:
         """Get all portfolio positions.
 

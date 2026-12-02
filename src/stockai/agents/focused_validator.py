@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.messages import HumanMessage
-from langchain_google_genai import ChatGoogleGenerativeAI
+from stockai.llm import create_chat_model
 
 from stockai.agents.focused_prompts import (
     format_fundamental_prompt,
@@ -89,12 +89,12 @@ class FocusedValidator:
             model_name: Google AI model to use (default: gemini-1.5-flash for speed)
             timeout: Timeout for each agent in seconds (default: 30s)
         """
-        settings = get_settings()
-        self.llm = ChatGoogleGenerativeAI(
-            model=model_name,
-            google_api_key=settings.google_api_key,
-            temperature=0.1,  # Low temperature for consistent decisions
-            convert_system_message_to_human=True,
+        # Low temperature for consistent decisions. With 9router the model comes
+        # from STOCKAI_MODEL; model_name only applies to the gemini provider.
+        self.llm = create_chat_model(
+            temperature=0.1,
+            gemini_model=model_name,
+            gemini_kwargs={"convert_system_message_to_human": True},
         )
         self.timeout = timeout
 
