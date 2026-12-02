@@ -33,6 +33,7 @@ def create_app() -> FastAPI:
     from stockai.web.calendar_routes import calendar_api_router
     from stockai.web.dividend_routes import dividend_api_router
     from stockai.web.forecast_routes import forecast_api_router
+    from stockai.web.financial_routes import financial_api_router
     from stockai.web.judgment_routes import judgment_api_router
     from stockai.web.llm_routes import llm_api_router
     from stockai.web.ownership_routes import ownership_api_router
@@ -51,6 +52,7 @@ def create_app() -> FastAPI:
     app.include_router(judgment_api_router, prefix="/api")
     app.include_router(calendar_api_router, prefix="/api")
     app.include_router(dividend_api_router, prefix="/api")
+    app.include_router(financial_api_router, prefix="/api")
 
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException):

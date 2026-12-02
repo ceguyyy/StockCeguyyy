@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { type ReactNode, useMemo } from "react"
+import { type ReactNode, useMemo, useState } from "react"
 import { CalendarClock, ChevronDown, Download, Newspaper, RefreshCw } from "lucide-react"
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts"
 import { Link, useParams, useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 
@@ -17,8 +18,10 @@ import { ForecastHorizon, parseForecastDays } from "@/components/common/forecast
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, qs } from "@/lib/api"
 import { compact, dateLabel, idr, num } from "@/lib/format"
 import type { HistoryResponse, OutlookResponse, SentimentResponse, StockInfo } from "@/lib/types"
@@ -202,6 +205,97 @@ function IDXDataCard({ symbol }: { symbol: string }) {
           <div className="border-t pt-3 text-xs text-muted-foreground">
             Sumber: <a href={company.source_url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4 hover:text-foreground">Profil perusahaan BEI</a> · diperbarui {dateLabel(company.updated_at)}
           </div>
+        </>}
+      </CardContent>
+    </Card>
+  )
+}
+
+interface QuarterlyFinancial {
+  period: string
+  revenue: number | null
+  net_income: number | null
+  operating_cash_flow: number | null
+  free_cash_flow: number | null
+}
+interface QuarterlyFinancialResponse { symbol: string; quarters: QuarterlyFinancial[]; source: string; updated_at: string }
+type FinancialMetric = "revenue" | "net_income" | "operating_cash_flow"
+
+const FINANCIAL_CHART_CONFIG = { amount: { label: "Nilai", color: "var(--chart-1)" } } satisfies ChartConfig
+const financialMoney = (value: number | null) => value == null ? "–" : `Rp ${compact(value)}`
+
+function quarterLabel(period: string) {
+  const [year, month] = period.split("-").map(Number)
+  return `Q${Math.ceil(month / 3)} ${year}`
+}
+
+function yoyChange(rows: QuarterlyFinancial[], metric: keyof Omit<QuarterlyFinancial, "period">) {
+  if (rows.length < 5) return null
+  const current = rows.at(-1)?.[metric]
+  const previous = rows.at(-5)?.[metric]
+  if (current == null || previous == null || previous === 0) return null
+  return ((current - previous) / Math.abs(previous)) * 100
+}
+
+function QuarterlyFinancialCard({ symbol }: { symbol: string }) {
+  const [metric, setMetric] = useState<FinancialMetric>("revenue")
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["quarterly-financials", symbol],
+    queryFn: () => api.get<QuarterlyFinancialResponse>(`/api/stocks/${symbol}/financials/quarterly`),
+    staleTime: 6 * 60 * 60_000,
+  })
+  const quarters = data?.quarters ?? []
+  const latest = quarters.at(-1)
+  const chartRows = quarters.map((row) => ({ ...row, label: quarterLabel(row.period), amount: row[metric] }))
+  const hasAnyValues = quarters.some((row) => row.revenue != null || row.net_income != null || row.operating_cash_flow != null)
+
+  return (
+    <Card className="mt-4">
+      <CardHeader>
+        <CardTitle>Pembanding laporan keuangan kuartalan</CardTitle>
+        <CardDescription>Bandingkan pendapatan, laba bersih, dan arus kas operasi antar kuartal.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        {error ? <ErrorState error={error} title="Laporan kuartalan tidak tersedia" /> : isLoading || !data ? <LoadingRows rows={5} /> : !hasAnyValues ? <EmptyState>Data laporan kuartalan belum tersedia untuk {symbol}. Coba lagi setelah Yahoo Finance memuat laporan emiten ini.</EmptyState> : <>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <Stat label="Periode terbaru" value={latest ? quarterLabel(latest.period) : "–"} hint={latest ? dateLabel(latest.period) : undefined} />
+            <Stat label="Pendapatan terbaru" value={financialMoney(latest?.revenue ?? null)} hint={yoyChange(quarters, "revenue") == null ? "Perbandingan tahunan belum cukup data" : `${num(yoyChange(quarters, "revenue"), 1)}% dari tahun lalu`} />
+            <Stat label="Laba bersih terbaru" value={financialMoney(latest?.net_income ?? null)} hint={yoyChange(quarters, "net_income") == null ? "Perbandingan tahunan belum cukup data" : `${num(yoyChange(quarters, "net_income"), 1)}% dari tahun lalu`} />
+            <Stat label="Arus kas operasi terbaru" value={financialMoney(latest?.operating_cash_flow ?? null)} hint="Satuan mengikuti laporan sumber" />
+          </div>
+
+          <Tabs value={metric} onValueChange={(value) => setMetric(value as FinancialMetric)}>
+            <TabsList className="grid h-auto w-full grid-cols-3">
+              <TabsTrigger value="revenue" className="whitespace-normal">Pendapatan</TabsTrigger>
+              <TabsTrigger value="net_income" className="whitespace-normal">Laba bersih</TabsTrigger>
+              <TabsTrigger value="operating_cash_flow" className="whitespace-normal">Arus kas operasi</TabsTrigger>
+            </TabsList>
+            <TabsContent value={metric} className="mt-4">
+              <ChartContainer config={FINANCIAL_CHART_CONFIG} className="h-64 w-full">
+                <BarChart accessibilityLayer data={chartRows} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                  <XAxis dataKey="label" tickLine={false} axisLine={false} minTickGap={16} />
+                  <YAxis tickLine={false} axisLine={false} width={62} tickFormatter={(value: number) => compact(value)} />
+                  <ChartTooltip cursor={false} content={<ChartTooltipContent labelFormatter={(_, payload) => payload?.[0]?.payload?.period ? quarterLabel(String(payload[0].payload.period)) : "Kuartal"} formatter={(value) => <span className="font-medium">Rp {num(Number(value))}</span>} />} />
+                  <Bar dataKey="amount" fill="var(--color-amount)" radius={[4, 4, 0, 0]} maxBarSize={48} />
+                </BarChart>
+              </ChartContainer>
+            </TabsContent>
+          </Tabs>
+
+          <div className="overflow-x-auto rounded-lg border">
+            <Table>
+              <TableHeader><TableRow><TableHead>Periode</TableHead><TableHead className="text-right">Pendapatan</TableHead><TableHead className="text-right">Laba bersih</TableHead><TableHead className="text-right">Arus kas operasi</TableHead><TableHead className="text-right">Arus kas bebas</TableHead></TableRow></TableHeader>
+              <TableBody>{[...quarters].reverse().map((row) => <TableRow key={row.period}>
+                <TableCell className="whitespace-nowrap"><span className="font-medium">{quarterLabel(row.period)}</span><span className="ml-2 text-xs text-muted-foreground">{dateLabel(row.period)}</span></TableCell>
+                <TableCell className="num text-right">{financialMoney(row.revenue)}</TableCell>
+                <TableCell className="num text-right">{financialMoney(row.net_income)}</TableCell>
+                <TableCell className="num text-right">{financialMoney(row.operating_cash_flow)}</TableCell>
+                <TableCell className="num text-right">{financialMoney(row.free_cash_flow)}</TableCell>
+              </TableRow>)}</TableBody>
+            </Table>
+          </div>
+          <p className="text-xs leading-relaxed text-muted-foreground">Sumber: Yahoo Finance. Ketersediaan dan rincian pos laporan berbeda antar emiten. Nilai mengikuti satuan yang disediakan sumber; angka ini bukan laporan resmi pengganti dokumen BEI.</p>
         </>}
       </CardContent>
     </Card>
@@ -642,6 +736,7 @@ export function AnalyzePage() {
         </CardContent>
       </Card>
 
+      <QuarterlyFinancialCard symbol={symbol} />
       <IDXDataCard symbol={symbol} />
     </>
   )

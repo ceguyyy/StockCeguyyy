@@ -435,6 +435,24 @@ class YahooFinanceSource:
                 "cash_flow": pd.DataFrame(),
             }
 
+    def get_quarterly_financials(self, symbol: str) -> dict[str, pd.DataFrame]:
+        """Get quarterly income, balance sheet, and cash flow statements."""
+        ticker_symbol = self._get_ticker_symbol(symbol)
+        ticker = yf.Ticker(ticker_symbol)
+        statements = {
+            "income_statement": "quarterly_income_stmt",
+            "cash_flow": "quarterly_cash_flow",
+        }
+        results: dict[str, pd.DataFrame] = {}
+        for name, property_name in statements.items():
+            try:
+                with _track():
+                    results[name] = getattr(ticker, property_name)
+            except Exception as e:
+                logger.warning("Quarterly %s fetch failed for %s: %s", name, ticker_symbol, e)
+                results[name] = pd.DataFrame()
+        return results
+
     def validate_symbol(self, symbol: str) -> bool:
         """Check if a symbol exists and has data.
 
