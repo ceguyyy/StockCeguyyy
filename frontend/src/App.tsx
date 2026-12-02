@@ -17,6 +17,9 @@ const JudgmentPage = lazy(() => import("@/features/judgment/JudgmentPage").then(
 const SettingsPage = lazy(() => import("@/features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })))
 const MonitoringPage = lazy(() => import("@/features/monitoring/MonitoringPage").then((m) => ({ default: m.MonitoringPage })))
 const OwnershipPage = lazy(() => import("@/features/ownership/OwnershipPage").then((m) => ({ default: m.OwnershipPage })))
+const OwnershipActivityPage = lazy(() => import("@/features/ownership/OwnershipActivityPage").then((m) => ({ default: m.OwnershipActivityPage })))
+const LiquidityPage = lazy(() => import("@/features/liquidity/LiquidityPage").then((m) => ({ default: m.LiquidityPage })))
+const DividendSeasonalityPage = lazy(() => import("@/features/dividends/DividendSeasonalityPage").then((m) => ({ default: m.DividendSeasonalityPage })))
 
 function NotFound() {
   return (
@@ -35,6 +38,8 @@ export function App() {
       <Route element={<AppShell />}>
         <Route index element={page(<HomePage />)} />
         <Route path="stocks" element={page(<StocksPage />)} />
+        <Route path="liquidity" element={page(<LiquidityPage />)} />
+        <Route path="dividends" element={page(<DividendSeasonalityPage />)} />
         <Route path="calendar" element={page(<CorporateCalendarPage />)} />
         <Route path="market/ihsg" element={page(<IhsgPage />)} />
         <Route path="analyze/:symbol" element={page(<AnalyzePage />)} />
@@ -45,6 +50,7 @@ export function App() {
         <Route path="settings" element={page(<SettingsPage />)} />
         <Route path="monitoring" element={page(<MonitoringPage />)} />
         <Route path="ownership" element={page(<OwnershipPage />)} />
+        <Route path="ownership/activity" element={page(<OwnershipActivityPage />)} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

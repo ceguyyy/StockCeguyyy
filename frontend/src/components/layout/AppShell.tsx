@@ -3,11 +3,14 @@ import {
   Bot,
   BriefcaseBusiness,
   Activity,
+  ArrowLeftRight,
   CalendarClock,
   CalendarDays,
   ChartCandlestick,
   ExternalLink,
   LayoutDashboard,
+  Waves,
+  Coins,
   ListOrdered,
   Moon,
   Network,
@@ -46,9 +49,10 @@ const NAV = [
     items: [
       { to: "/", label: "Ringkasan", icon: LayoutDashboard, end: true },
       { to: "/stocks", label: "Saham", icon: ListOrdered },
+      { to: "/liquidity", label: "Heatmap likuiditas", icon: Waves },
+      { to: "/dividends", label: "Musim dividen", icon: Coins },
       { to: "/calendar", label: "Kalender emiten", icon: CalendarDays },
       { to: "/sentiment", label: "Berita pasar", icon: Newspaper },
-      { to: "/monitoring", label: "Monitoring", icon: Activity },
     ],
   },
   {
@@ -56,13 +60,15 @@ const NAV = [
     items: [
       { to: "/backdate", label: "Uji strategi", icon: CalendarClock },
       { to: "/portfolio", label: "Portofolio", icon: BriefcaseBusiness },
-      { to: "/ownership", label: "Peta kepemilikan", icon: Network },
+      { to: "/ownership", label: "Peta kepemilikan", icon: Network, end: true },
+      { to: "/ownership/activity", label: "Aksi kepemilikan", icon: ArrowLeftRight },
     ],
   },
   {
     label: "Pengaturan",
     items: [
       { to: "/judgment", label: "Profil analisis", icon: SlidersHorizontal },
+      { to: "/monitoring", label: "Monitoring", icon: Activity },
       { to: "/settings", label: "Model AI", icon: Bot },
     ],
   },
