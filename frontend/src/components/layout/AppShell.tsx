@@ -8,6 +8,7 @@ import {
   CalendarDays,
   ChartCandlestick,
   ExternalLink,
+  Filter,
   LayoutDashboard,
   Waves,
   Coins,
@@ -49,6 +50,7 @@ const NAV = [
     items: [
       { to: "/", label: "Ringkasan", icon: LayoutDashboard, end: true },
       { to: "/stocks", label: "Saham", icon: ListOrdered },
+      { to: "/screener", label: "Screener saham", icon: Filter },
       { to: "/liquidity", label: "Heatmap likuiditas", icon: Waves },
       { to: "/dividends", label: "Musim dividen", icon: Coins },
       { to: "/calendar", label: "Kalender emiten", icon: CalendarDays },
@@ -120,7 +122,7 @@ function NavigationItem({ item, pathname }: {
         asChild
         isActive={isActive}
         tooltip={item.label}
-        className="h-10 rounded-lg px-3 text-sm data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground data-active:hover:bg-sidebar-accent group-data-[collapsible=icon]:px-2"
+        className="h-11 rounded-lg px-3 text-sm data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground data-active:hover:bg-sidebar-accent group-data-[collapsible=icon]:px-2"
       >
         <NavLink to={item.to} end={item.end} onClick={() => isMobile && setOpenMobile(false)}>
           <item.icon />
@@ -175,14 +177,14 @@ export function AppShell() {
         </SidebarFooter>
       </Sidebar>
       <SidebarInset>
-        <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur">
+        <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur sm:px-6">
           <SidebarTrigger />
           <Separator orientation="vertical" className="mr-1 h-5" />
           <div className="flex-1" />
           <ActiveModel />
           <ThemeToggle />
         </header>
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 md:px-8">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6 sm:py-6 xl:px-8">
           <Outlet />
         </main>
       </SidebarInset>

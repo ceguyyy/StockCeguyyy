@@ -12,10 +12,6 @@ from stockai.core.backdate.analysis import BackdateResult
 from stockai.data.database import init_database, session_scope
 from stockai.data.models import BackdateAnalysis
 
-DEFAULT_HISTORY_LIMIT = 20
-MAX_HISTORY_LIMIT = 200
-
-
 @dataclass(frozen=True)
 class SavedAnalysis:
     id: int
@@ -77,14 +73,15 @@ def save_analysis(
         return _to_saved(row)
 
 
-def list_analyses(symbol: str | None = None, limit: int = DEFAULT_HISTORY_LIMIT) -> list[SavedAnalysis]:
+def list_analyses(symbol: str | None = None, limit: int | None = None) -> list[SavedAnalysis]:
     init_database()
-    limit = max(1, min(limit, MAX_HISTORY_LIMIT))
     with session_scope() as session:
         query = select(BackdateAnalysis).order_by(BackdateAnalysis.created_at.desc(), BackdateAnalysis.id.desc())
         if symbol:
             query = query.where(BackdateAnalysis.symbol == symbol.strip().upper())
-        return [_to_saved(r) for r in session.scalars(query.limit(limit))]
+        if limit is not None:
+            query = query.limit(max(1, limit))
+        return [_to_saved(r) for r in session.scalars(query)]
 
 
 def get_analysis(analysis_id: int) -> SavedAnalysis | None:

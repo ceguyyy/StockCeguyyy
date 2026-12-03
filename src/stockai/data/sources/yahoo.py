@@ -103,6 +103,11 @@ class YahooFinanceSource:
                 "pb_ratio": info.get("priceToBook"),
                 "dividend_yield": info.get("dividendYield"),
                 "eps": info.get("trailingEps"),
+                "total_revenue": info.get("totalRevenue"),
+                "profit_margin": info.get("profitMargins"),
+                "return_on_assets": info.get("returnOnAssets"),
+                "return_on_equity": info.get("returnOnEquity"),
+                "debt_to_equity": info.get("debtToEquity"),
                 "beta": info.get("beta"),
                 "website": info.get("website"),
                 "description": info.get("longBusinessSummary", ""),
@@ -138,7 +143,8 @@ class YahooFinanceSource:
                 warnings.simplefilter("ignore", DeprecationWarning)
                 # yfinance treats `end` as exclusive.
                 df = ticker.history(
-                    start=start, end=end + timedelta(days=1), interval="1d", raise_errors=True
+                    start=start, end=end + timedelta(days=1), interval="1d",
+                    auto_adjust=True, actions=True, raise_errors=True
                 )
         except YFPricesMissingError:
             # A weekend/holiday-only range legitimately has no candles. A long
@@ -161,6 +167,12 @@ class YahooFinanceSource:
         df["symbol"] = self._clean_symbol(symbol)
 
         columns = ["symbol", "date", "open", "high", "low", "close", "volume"]
+        if "stock_splits" in df.columns:
+            split_ratio = pd.to_numeric(df["stock_splits"], errors="coerce").fillna(0).replace(0, 1)
+            # Express earlier volumes in post-split share units so volume and
+            # turnover features do not treat a split as a liquidity shock.
+            future_split = split_ratio.iloc[::-1].cumprod().iloc[::-1] / split_ratio
+            df["volume"] = pd.to_numeric(df["volume"], errors="coerce") * future_split
         if "adj_close" in df.columns:
             columns.append("adj_close")
         elif "adj close" in df.columns:
@@ -232,9 +244,9 @@ class YahooFinanceSource:
 
             with _track():
                 if start is not None:
-                    df = ticker.history(start=start, end=end or datetime.now(), interval=interval)
+                    df = ticker.history(start=start, end=end or datetime.now(), interval=interval, auto_adjust=True, actions=True)
                 else:
-                    df = ticker.history(period=period, interval=interval)
+                    df = ticker.history(period=period, interval=interval, auto_adjust=True, actions=True)
 
             if df.empty:
                 logger.warning(f"No price history found for {ticker_symbol}")
@@ -323,8 +335,70 @@ class YahooFinanceSource:
             }
         return quotes
 
-    def get_index_snapshot(self, ticker: str = "^JKSE", period: str = "3mo") -> dict[str, Any] | None:
-        """Last close, daily change, day range and recent closes of an index (default IHSG).
+    def get_technical_snapshots(self, symbols: list[str], period: str = "1y") -> dict[str, dict[str, Any]]:
+        """Fetch one batch of daily history and derive the latest screener metrics."""
+        if not symbols:
+            return {}
+        tickers = {self._get_ticker_symbol(symbol): self._clean_symbol(symbol) for symbol in symbols}
+        try:
+            with warnings.catch_warnings(), _track():
+                warnings.simplefilter("ignore")
+                frame = yf.download(
+                    list(tickers), period=period, interval="1d", group_by="ticker",
+                    auto_adjust=False, progress=False, threads=True,
+                )
+        except Exception as exc:
+            logger.warning("Yahoo technical screener batch failed: %s", exc)
+            return {}
+        if frame.empty:
+            return {}
+
+        snapshots: dict[str, dict[str, Any]] = {}
+        for ticker, symbol in tickers.items():
+            try:
+                if isinstance(frame.columns, pd.MultiIndex):
+                    level0 = frame.columns.get_level_values(0)
+                    level1 = frame.columns.get_level_values(1)
+                    part = frame[ticker] if ticker in level0 else frame.xs(ticker, axis=1, level=1) if ticker in level1 else pd.DataFrame()
+                elif len(tickers) == 1:
+                    part = frame
+                else:
+                    continue
+                if part.empty or "Close" not in part:
+                    continue
+                close = pd.to_numeric(part["Close"], errors="coerce").dropna()
+                if close.empty:
+                    continue
+                volume = pd.to_numeric(part.get("Volume", pd.Series(index=part.index, dtype=float)), errors="coerce")
+                change = close.pct_change() * 100
+                aligned_volume = volume.reindex(close.index)
+                avg_turnover = (close * aligned_volume).tail(20).mean()
+                delta = close.diff()
+                gain = delta.clip(lower=0).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+                loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
+                relative = gain / loss.replace(0, float("nan"))
+                rsi = (100 - 100 / (1 + relative)).where(loss.ne(0), 100.0)
+                rsi = rsi.where(gain.ne(0) | loss.ne(0), 50.0)
+                last_date = pd.Timestamp(close.index[-1])
+                latest = float(close.iloc[-1])
+                snapshots[symbol] = {
+                    "price": round(latest, 2),
+                    "change_percent": round(float(change.iloc[-1]), 2) if pd.notna(change.iloc[-1]) else None,
+                    "volume": int(aligned_volume.iloc[-1]) if pd.notna(aligned_volume.iloc[-1]) else None,
+                    "avg_volume_20d": round(float(aligned_volume.tail(20).mean())) if aligned_volume.tail(20).notna().any() else None,
+                    "avg_turnover_20d": round(float(avg_turnover), 2) if pd.notna(avg_turnover) else None,
+                    "rsi_14": round(float(rsi.iloc[-1]), 2) if pd.notna(rsi.iloc[-1]) else None,
+                    "ma20": round(float(close.tail(20).mean()), 2) if len(close) >= 20 else None,
+                    "ma50": round(float(close.tail(50).mean()), 2) if len(close) >= 50 else None,
+                    "ma200": round(float(close.tail(200).mean()), 2) if len(close) >= 200 else None,
+                    "price_date": last_date.date().isoformat(),
+                }
+            except (KeyError, TypeError, ValueError, IndexError) as exc:
+                logger.debug("Could not derive screener metrics for %s: %s", symbol, exc)
+        return snapshots
+
+    def get_index_snapshot(self, ticker: str = "^JKSE", period: str = "5y") -> dict[str, Any] | None:
+        """Latest index quote and five years of daily OHLCV bars (default IHSG).
 
         Like get_daily_quotes, uses the last bar with a valid close. None when Yahoo has no data.
         """
@@ -341,7 +415,9 @@ class YahooFinanceSource:
         last = bars.iloc[-1]
         close = float(last["Close"])
         prev = float(bars["Close"].iloc[-2]) if len(bars) > 1 else None
-        period_start = float(bars["Close"].iloc[0])
+        # Keep the compact IHSG card's change aligned to its 3-month sparkline,
+        # while returning the full five-year series for the detail chart.
+        period_start = float(bars["Close"].iloc[max(0, len(bars) - 64)])
 
         def opt(value: Any) -> float | None:
             return round(float(value), 2) if pd.notna(value) else None
@@ -359,8 +435,15 @@ class YahooFinanceSource:
             "date": pd.Timestamp(bars.index[-1]).date().isoformat(),
             "period_change_percent": round((close / period_start - 1) * 100, 2) if period_start else None,
             "history": [
-                {"date": pd.Timestamp(d).date().isoformat(), "close": round(float(c), 2)}
-                for d, c in bars["Close"].items()
+                {
+                    "date": pd.Timestamp(d).date().isoformat(),
+                    "open": round(float(row["Open"]), 2) if pd.notna(row.get("Open")) else None,
+                    "high": round(float(row["High"]), 2) if pd.notna(row.get("High")) else None,
+                    "low": round(float(row["Low"]), 2) if pd.notna(row.get("Low")) else None,
+                    "close": round(float(row["Close"]), 2),
+                    "volume": int(row["Volume"]) if pd.notna(row.get("Volume")) else None,
+                }
+                for d, row in bars.iterrows()
             ],
         }
 

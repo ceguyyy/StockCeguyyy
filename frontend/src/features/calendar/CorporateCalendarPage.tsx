@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api } from "@/lib/api"
 import { dateLabel } from "@/lib/format"
@@ -252,13 +253,15 @@ export function CorporateCalendarPage() {
                       )
                     })}
                   </div>
-                  {selectedDay && <section className="mt-5 rounded-lg border p-4">
-                    <div className="mb-2 flex items-center justify-between gap-3">
-                      <h2 className="text-sm font-semibold capitalize">{dateLabel(selectedDay)}</h2>
-                      <span className="text-xs text-muted-foreground">{selectedItems.length} agenda</span>
-                    </div>
-                    {selectedItems.length ? <ul className="divide-y">{selectedItems.map((item) => <EventCard key={item.id} item={item} />)}</ul> : <p className="py-4 text-sm text-muted-foreground">Tidak ada agenda pada tanggal ini.</p>}
-                  </section>}
+                  <Dialog open={selectedDay !== null} onOpenChange={(open) => { if (!open) setSelectedDay(null) }}>
+                    <DialogContent className="max-h-[85vh] w-[calc(100%-1rem)] overflow-y-auto sm:max-w-4xl">
+                      <DialogHeader>
+                        <DialogTitle className="capitalize">{selectedDay ? dateLabel(selectedDay) : "Agenda"}</DialogTitle>
+                        <DialogDescription>{selectedItems.length} agenda pada tanggal ini</DialogDescription>
+                      </DialogHeader>
+                      {selectedItems.length ? <ul className="divide-y">{selectedItems.map((item) => <EventCard key={item.id} item={item} />)}</ul> : <p className="rounded-lg border p-4 text-sm text-muted-foreground">Tidak ada agenda pada tanggal ini.</p>}
+                    </DialogContent>
+                  </Dialog>
                 </div>
               ) : (
                 <div className="mt-4 divide-y border-t">

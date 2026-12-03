@@ -28,6 +28,8 @@ MAX_REPORT_PAGES_PER_PERIOD = 20
 
 _cache_lock = threading.Lock()
 _cache: dict[str, Any] = {}
+_issuer_reports_lock = threading.Lock()
+_issuer_reports_cache: dict[str, dict[str, Any]] = {}
 
 
 def _event_category(description: str) -> tuple[str, str]:
@@ -224,3 +226,67 @@ def get_calendar(month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$")) ->
     """Return official IDX corporate events and financial report publication dates for a month."""
     year, month_number = map(int, month.split("-"))
     return _load_month(year, month_number)
+
+
+@calendar_api_router.get("/idx/financial-reports")
+def issuer_financial_reports(symbol: str = Query(..., min_length=2, max_length=10, pattern="^[A-Za-z0-9]+$")) -> dict[str, Any]:
+    """Latest official IDX financial-report filings and their attached documents."""
+    import re
+
+    code = symbol.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{2,10}", code):
+        raise HTTPException(status_code=422, detail="Kode saham tidak valid.")
+    now = time.time()
+    with _issuer_reports_lock:
+        cached = _issuer_reports_cache.get(code)
+        if cached and now - cached["at"] < 60 * 60:
+            from stockai.data.usage import get_usage_tracker
+
+            get_usage_tracker().record("idx", "cache")
+            return cached["data"]
+    from stockai.data.usage import get_usage_tracker
+
+    reports: dict[str, dict[str, Any]] = {}
+    try:
+        with httpx.Client(timeout=25, headers={"User-Agent": "StockAI/1.0", "Referer": IDX_REPORTS_PAGE, "Accept": "application/json"}) as client:
+            for period in ("tw1", "tw2", "tw3", "audit"):
+                payload = _idx_get(
+                    client,
+                    IDX_REPORTS_URL,
+                    IDX_REPORTS_PAGE,
+                    {
+                        "indexFrom": 1,
+                        "pageSize": 100,
+                        "year": datetime.now(ZoneInfo("Asia/Jakarta")).year,
+                        "reportType": "rdf",
+                        "EmitenType": "s",
+                        "periode": period,
+                        "kodeEmiten": code,
+                        "SortColumn": "FileModified",
+                        "SortOrder": "desc",
+                    },
+                )
+                for row in payload.get("Results") or []:
+                    if str(row.get("KodeEmiten") or "").strip().upper() != code:
+                        continue
+                    report = _report_event(row)
+                    if report:
+                        reports[report["id"]] = report
+        ordered = sorted(reports.values(), key=lambda item: (item["date"], item["period"]), reverse=True)
+        result = {
+            "symbol": code,
+            "reports": ordered[:30],
+            "source": "BEI",
+            "source_url": f"{IDX_REPORTS_PAGE}?kodeEmiten={code}",
+            "updated_at": datetime.now(ZoneInfo("Asia/Jakarta")).isoformat(timespec="seconds"),
+            "note": "Dokumen resmi dari BEI. Angka laporan tidak diubah atau dinormalisasi aplikasi.",
+        }
+    except Exception as exc:
+        logger.warning("IDX financial reports fetch failed for %s: %s", code, exc)
+        if cached:
+            return cached["data"]
+        raise HTTPException(status_code=502, detail=f"Laporan keuangan BEI untuk {code} belum tersedia.") from exc
+
+    with _issuer_reports_lock:
+        _issuer_reports_cache[code] = {"at": time.time(), "data": result}
+    return result

@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 def analyze_and_save(
     symbol: str,
     as_of: date,
-    with_ai: bool = True,
+    with_ai: bool = False,
     until: date | None = None,
     forecast_days: int | None = None,
 ) -> tuple[SavedAnalysis, str | None]:

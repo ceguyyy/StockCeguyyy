@@ -11,6 +11,8 @@ import { api } from "@/lib/api"
 import { compact, dateTimeLabel, num } from "@/lib/format"
 import type { SectorStock, SectorsResponse } from "@/lib/types"
 
+type LiquidityStock = SectorStock & { turnover?: number | null; price_source?: string | null }
+
 function heatClass(rank: number) {
   if (rank >= 0.8) return "bg-gain/20 hover:bg-gain/25"
   if (rank >= 0.6) return "bg-gain/10 hover:bg-gain/15"
@@ -29,21 +31,32 @@ export function LiquidityPage() {
     staleTime: 5 * 60_000,
   })
 
-  const allStocks = useMemo(() => (data?.sectors ?? []).flatMap((group) => group.stocks
-    .filter((stock): stock is SectorStock & { price: number; volume: number } => stock.price != null && stock.volume != null && stock.volume > 0)
-    .map((stock) => ({ ...stock, sector: group.label, tradedValue: stock.price * stock.volume }))), [data])
+  const allStocks = useMemo(() => (data?.sectors ?? []).flatMap((group) => (group.stocks as LiquidityStock[])
+    .map((stock) => ({
+      ...stock,
+      sector: group.label,
+      tradedValue: stock.turnover ?? (stock.price == null || stock.volume == null ? null : stock.price * stock.volume),
+      estimatedValue: stock.turnover == null && stock.price != null && stock.volume != null,
+    }))), [data])
+  const measuredStocks = useMemo(() => allStocks.filter((stock) => stock.tradedValue != null), [allStocks])
+  const availablePrices = allStocks.filter((stock) => stock.price != null).length
+  const fallbackPrices = allStocks.filter((stock) => stock.price != null && stock.price_source === "Yahoo Finance").length
   const filtered = useMemo(() => {
     const term = query.trim().toLocaleUpperCase("id-ID")
     return allStocks
       .filter((stock) => sector === "ALL" || stock.sector === sector)
       .filter((stock) => !term || stock.symbol.includes(term) || stock.name.toLocaleUpperCase("id-ID").includes(term))
-      .sort((a, b) => order === "desc" ? b.tradedValue - a.tradedValue : a.tradedValue - b.tradedValue)
+      .sort((a, b) => {
+        if (a.tradedValue == null) return b.tradedValue == null ? a.symbol.localeCompare(b.symbol) : 1
+        if (b.tradedValue == null) return -1
+        return order === "desc" ? b.tradedValue - a.tradedValue : a.tradedValue - b.tradedValue
+      })
   }, [allStocks, query, sector, order])
 
   const sectors = data?.sectors.map((item) => item.label).sort((a, b) => a.localeCompare(b, "id")) ?? []
-  const medianValue = allStocks.length ? [...allStocks].sort((a, b) => a.tradedValue - b.tradedValue)[Math.floor(allStocks.length / 2)]?.tradedValue : null
-  const averageTurnover = allStocks.length ? allStocks.reduce((sum, stock) => sum + stock.tradedValue, 0) / allStocks.length : null
-  const topValue = allStocks.length ? Math.max(...allStocks.map((stock) => stock.tradedValue)) : 0
+  const medianValue = measuredStocks.length ? [...measuredStocks].sort((a, b) => a.tradedValue! - b.tradedValue!)[Math.floor(measuredStocks.length / 2)]?.tradedValue : null
+  const averageTurnover = measuredStocks.length ? measuredStocks.reduce((sum, stock) => sum + stock.tradedValue!, 0) / measuredStocks.length : null
+  const topValue = measuredStocks.length ? Math.max(...measuredStocks.map((stock) => stock.tradedValue!)) : 0
 
   return (
     <div className="space-y-6">
@@ -56,9 +69,9 @@ export function LiquidityPage() {
       {error ? <ErrorState error={error} /> : isLoading || !data ? <LoadingRows rows={8} /> : (
         <>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Stat label="Saham dengan data" value={`${allStocks.length} / ${data.total}`} hint="Cakupan saham yang memiliki harga dan volume" />
-            <Stat label="Rata-rata nilai transaksi" value={averageTurnover == null ? "–" : `Rp ${compact(averageTurnover)}`} hint="Perkiraan harga terakhir × volume harian" />
-            <Stat label="Median nilai transaksi" value={medianValue == null ? "–" : `Rp ${compact(medianValue)}`} hint="Separuh saham berada di bawah nilai ini" />
+            <Stat label="Harga tersedia" value={`${availablePrices} / ${data.total}`} hint={fallbackPrices ? `${fallbackPrices} harga memakai penutupan Yahoo Finance` : "Harga penutupan dari ringkasan BEI"} />
+            <Stat label="Rata-rata nilai transaksi" value={averageTurnover == null ? "–" : `Rp ${compact(averageTurnover)}`} hint={`${measuredStocks.length} saham memiliki nilai transaksi`} />
+            <Stat label="Median nilai transaksi" value={medianValue == null ? "–" : `Rp ${compact(medianValue)}`} hint="Median dari saham dengan data transaksi" />
           </div>
 
           <Card>
@@ -91,10 +104,10 @@ export function LiquidityPage() {
                 </button>
               </div>
 
-              {filtered.length ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+              {filtered.length ? <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
                 {filtered.map((stock) => {
-                  const rank = topValue ? stock.tradedValue / topValue : 0
-                  return <Link key={stock.symbol} to={`/analyze/${stock.symbol}`} className={`group min-w-0 rounded-xl p-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${heatClass(rank)}`} title={`${stock.name} · ${stock.sector}`}>
+                  const rank = stock.tradedValue == null || !topValue ? null : stock.tradedValue / topValue
+                  return <Link key={stock.symbol} to={`/analyze/${stock.symbol}`} className={`group min-w-0 rounded-xl p-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${rank == null ? "bg-muted/50 hover:bg-muted" : heatClass(rank)}`} title={`${stock.name} · ${stock.sector}`}>
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="num truncate font-semibold">{stock.symbol}</div>
@@ -103,15 +116,15 @@ export function LiquidityPage() {
                       <Waves className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground" aria-hidden />
                     </div>
                     <div className="mt-3 space-y-1 border-t border-foreground/10 pt-2">
-                      <div className="flex justify-between gap-2 text-xs"><span className="text-muted-foreground">Nilai transaksi*</span><span className="num font-medium">Rp {compact(stock.tradedValue)}</span></div>
-                      <div className="flex justify-between gap-2 text-xs"><span className="text-muted-foreground">Volume</span><span className="num">{compact(stock.volume)}</span></div>
-                      <div className="truncate text-[11px] text-muted-foreground">{stock.sector} · harga {num(stock.price)}</div>
+                      <div className="flex justify-between gap-2 text-xs"><span className="text-muted-foreground">Nilai transaksi{stock.estimatedValue ? "*" : ""}</span><span className="num font-medium">{stock.tradedValue == null ? "Belum tersedia" : `Rp ${compact(stock.tradedValue)}`}</span></div>
+                      <div className="flex justify-between gap-2 text-xs"><span className="text-muted-foreground">Volume</span><span className="num">{stock.volume == null ? "Belum tersedia" : compact(stock.volume)}</span></div>
+                      <div className="truncate text-[11px] text-muted-foreground">{stock.sector} · harga {stock.price == null ? "belum tersedia" : num(stock.price)}{stock.price_source === "Yahoo Finance" ? " · Yahoo Finance" : ""}</div>
                     </div>
                   </Link>
                 })}
               </div> : <div className="rounded-lg border border-dashed py-12 text-center text-sm text-muted-foreground">Tidak ada saham cocok dengan filter ini.</div>}
 
-              <p className="text-xs leading-relaxed text-muted-foreground">* Nilai transaksi adalah perkiraan dari harga terakhir dikali volume harian, bukan data turnover resmi BEI. Warna membandingkan saham yang datanya tersedia pada tampilan ini. Data harga dan volume bersumber dari Yahoo Finance dan dapat tertunda.</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">Seluruh {data.total} saham BEI ditampilkan. Harga, volume, dan nilai transaksi memakai ringkasan harian BEI; {fallbackPrices} harga yang tidak muncul di feed BEI memakai penutupan terakhir Yahoo Finance. Warna membandingkan nilai transaksi pada hari data terakhir. *Jika nilai transaksi BEI tidak tersedia, nilainya diperkirakan dari harga dikali volume. Saham tanpa nilai transaksi tetap tampil tanpa intensitas warna.</p>
             </CardContent>
           </Card>
         </>

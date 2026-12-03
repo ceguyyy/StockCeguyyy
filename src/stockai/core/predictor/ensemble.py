@@ -79,6 +79,8 @@ class EnsemblePredictor:
         self,
         df: pd.DataFrame,
         sentiment_score: float | None = None,
+        ihsg_df: pd.DataFrame | None = None,
+        sector_df: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         """Generate ensemble prediction.
 
@@ -96,7 +98,7 @@ class EnsemblePredictor:
         # XGBoost prediction
         if self.models_loaded.get("xgboost"):
             try:
-                xgb_result = self.xgboost.predict(df)
+                xgb_result = self.xgboost.predict(df, ihsg_df=ihsg_df, sector_df=sector_df)
                 xgb_prob = xgb_result["probability"]
                 contributions["xgboost"] = {
                     "probability": xgb_prob,
@@ -187,6 +189,8 @@ class EnsemblePredictor:
         df: pd.DataFrame,
         historical_accuracy: float | None = None,
         sentiment_score: float | None = None,
+        ihsg_df: pd.DataFrame | None = None,
+        sector_df: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         """Predict with historical accuracy context.
 
@@ -198,7 +202,7 @@ class EnsemblePredictor:
         Returns:
             Prediction with accuracy context
         """
-        result = self.predict(df, sentiment_score)
+        result = self.predict(df, sentiment_score, ihsg_df=ihsg_df, sector_df=sector_df)
 
         if historical_accuracy is not None:
             result["historical_accuracy"] = historical_accuracy
@@ -233,6 +237,8 @@ class EnsemblePredictor:
         train_df: pd.DataFrame,
         horizon: int = 3,
         xgboost_params: dict | None = None,
+        ihsg_df: pd.DataFrame | None = None,
+        sector_df: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         """Train all component models.
 
@@ -258,6 +264,8 @@ class EnsemblePredictor:
             xgb_metrics = self.xgboost.train(
                 train_df,
                 horizon=horizon,
+                ihsg_df=ihsg_df,
+                sector_df=sector_df,
             )
             results["xgboost"] = xgb_metrics
             self.models_loaded["xgboost"] = True
@@ -285,6 +293,8 @@ class EnsemblePredictor:
         df: pd.DataFrame,
         symbol: str,
         use_news: bool = True,
+        ihsg_df: pd.DataFrame | None = None,
+        sector_df: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         """Predict with automatic sentiment analysis.
 
@@ -331,7 +341,7 @@ class EnsemblePredictor:
                 logger.warning(f"Sentiment analysis failed: {e}")
 
         # Get prediction with sentiment
-        result = self.predict(df, sentiment_score=sentiment_score)
+        result = self.predict(df, sentiment_score=sentiment_score, ihsg_df=ihsg_df, sector_df=sector_df)
 
         # Add sentiment data to result
         if sentiment_data:

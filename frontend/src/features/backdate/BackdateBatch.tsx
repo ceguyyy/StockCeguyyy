@@ -21,9 +21,6 @@ import { type DatePreset, DatePresets, Field, FormFooter, SYMBOL_RE, SymbolInput
 /** Per-request limits of core/backdate/batch.py: longer ranges are sent in chunks of this size. */
 const CHUNK_RUNS = 120
 const CHUNK_AI_RUNS = 20
-/** Whole-run limits, only to catch mistakes such as "daily for ten years". */
-const MAX_TOTAL_RUNS = 1000
-const MAX_TOTAL_AI_RUNS = 100
 const STEP_LABELS: Record<BatchStep, string> = { daily: "Setiap hari bursa", weekly: "Setiap minggu", monthly: "Setiap bulan" }
 /** Rough seconds per date, for the "this will take about…" hint. */
 const SECONDS_PER_RUN = { plain: 0.5, ai: 15 }
@@ -38,15 +35,15 @@ function addMonths(iso: string, months: number): string {
 }
 
 /** The dates the backend will analyse (mirrors batch_dates in core/backdate/batch.py). */
-function batchDates(start: string, end: string, step: BatchStep, cap: number): string[] {
+function batchDates(start: string, end: string, step: BatchStep): string[] {
   const days: string[] = []
   if (!start || !end || start > end) return days
   if (step === "monthly") {
-    for (let k = 0, d = start; d <= end && days.length <= cap; d = addMonths(start, ++k)) days.push(d)
+    for (let k = 0, d = start; d <= end; d = addMonths(start, ++k)) days.push(d)
     return days
   }
   const stride = step === "weekly" ? 7 : 1
-  for (let d = start; d <= end && days.length <= cap; d = shiftIso(d, stride)) {
+  for (let d = start; d <= end; d = shiftIso(d, stride)) {
     const weekday = new Date(`${d}T00:00:00`).getDay()
     if (step === "weekly" || (weekday !== 0 && weekday !== 6)) days.push(d)
   }
@@ -107,10 +104,8 @@ export function BackdateBatch({ initialSymbol }: { initialSymbol: string }) {
     if (window.location.hash === "#isi-data") ref.current?.scrollIntoView({ behavior: "smooth", block: "start" })
   }, [])
 
-  const totalLimit = withAi ? MAX_TOTAL_AI_RUNS : MAX_TOTAL_RUNS
-  const dates = batchDates(start, end, step, totalLimit)
+  const dates = batchDates(start, end, step)
   const count = dates.length
-  const tooMany = count > totalLimit
   const seconds = Math.ceil(count * (withAi ? SECONDS_PER_RUN.ai : SECONDS_PER_RUN.plain))
 
   const blocker = !symbol
@@ -123,9 +118,7 @@ export function BackdateBatch({ initialSymbol }: { initialSymbol: string }) {
         ? "Tanggal akhir tidak boleh melewati hari ini."
         : !count
           ? "Rentang ini tidak berisi tanggal yang bisa diuji."
-          : tooMany
-            ? `Terlalu banyak: maks ${num(totalLimit)} tanggal${withAi ? " kalau pakai AI" : ""}. Persempit rentang atau pilih yang lebih jarang.`
-            : null
+          : null
 
   const run = useMutation({
     mutationFn: async () => {
@@ -234,7 +227,7 @@ export function BackdateBatch({ initialSymbol }: { initialSymbol: string }) {
                 <div className="flex items-center gap-2">
                   <Checkbox id="batch-ai" checked={withAi} onCheckedChange={(v) => setWithAi(v === true)} />
                   <Label htmlFor="batch-ai" className="font-normal">
-                    Minta pendapat AI di tiap tanggal <span className="text-muted-foreground">(±15 detik per tanggal, maks {MAX_TOTAL_AI_RUNS})</span>
+                  Minta pendapat AI di tiap tanggal <span className="text-muted-foreground">(±15 detik per tanggal)</span>
                   </Label>
                 </div>
               </>
@@ -245,8 +238,8 @@ export function BackdateBatch({ initialSymbol }: { initialSymbol: string }) {
                 <Square /> Berhenti
               </Button>
             ) : (
-              <Button type="submit" disabled={!!blocker}>
-                <DatabaseZap /> {count && !tooMany ? `Isi ${num(count)} tanggal` : "Isi riwayat"}
+                <Button type="submit" disabled={!!blocker}>
+                <DatabaseZap /> {count ? `Isi ${num(count)} tanggal` : "Isi riwayat"}
               </Button>
             )}
           </FormFooter>

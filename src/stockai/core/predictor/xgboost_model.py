@@ -21,6 +21,7 @@ except ImportError:
 from stockai.core.predictor.features import FeatureEngineer, create_target, ALL_FEATURES
 
 logger = logging.getLogger(__name__)
+FEATURE_VERSION = 2
 
 
 class XGBoostPredictor:
@@ -64,7 +65,9 @@ class XGBoostPredictor:
         self.params = {**self.DEFAULT_PARAMS, **(model_params or {})}
         self.model_path = model_path or Path("data/models/xgboost_v1.json")
         self.model: xgb.XGBClassifier | None = None
-        self.feature_engineer = FeatureEngineer(normalize=True)
+        # Trees do not need scale normalization; keeping raw causal features
+        # avoids fitting a transform on validation or future observations.
+        self.feature_engineer = FeatureEngineer(normalize=False)
         self.feature_names: list[str] = []
         self.training_metrics: dict[str, Any] = {}
 
@@ -73,6 +76,8 @@ class XGBoostPredictor:
         train_df: pd.DataFrame,
         horizon: int = 3,
         validation_split: float = 0.2,
+        ihsg_df: pd.DataFrame | None = None,
+        sector_df: pd.DataFrame | None = None,
     ) -> dict[str, float]:
         """Train the XGBoost model.
 
@@ -87,7 +92,7 @@ class XGBoostPredictor:
         logger.info(f"Training XGBoost model with {len(train_df)} samples")
 
         # Generate features
-        features = self.feature_engineer.generate_features(train_df)
+        features = self.feature_engineer.generate_features(train_df, ihsg_df=ihsg_df, sector_df=sector_df)
         self.feature_names = list(features.columns)
 
         # Create target
@@ -103,8 +108,11 @@ class XGBoostPredictor:
 
         # Time-based split (use last portion for validation)
         split_idx = int(len(X) * (1 - validation_split))
-        X_train, X_val = X.iloc[:split_idx], X.iloc[split_idx:]
-        y_train, y_val = y.iloc[:split_idx], y.iloc[split_idx:]
+        train_end = split_idx - horizon  # purge labels whose forward window touches validation
+        if train_end < 100 or split_idx >= len(X):
+            raise ValueError("Insufficient samples after purging overlapping forecast horizons")
+        X_train, X_val = X.iloc[:train_end], X.iloc[split_idx:]
+        y_train, y_val = y.iloc[:train_end], y.iloc[split_idx:]
 
         # Train model
         self.model = xgb.XGBClassifier(**self.params)
@@ -145,6 +153,8 @@ class XGBoostPredictor:
         horizon: int = 3,
         n_splits: int = 4,
         test_size_months: int = 3,
+        ihsg_df: pd.DataFrame | None = None,
+        sector_df: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         """Train with walk-forward cross-validation.
 
@@ -159,7 +169,7 @@ class XGBoostPredictor:
         """
         logger.info(f"Walk-forward training with {n_splits} splits")
 
-        features = self.feature_engineer.generate_features(df)
+        features = self.feature_engineer.generate_features(df, ihsg_df=ihsg_df, sector_df=sector_df)
         target = create_target(df.loc[features.index], horizon=horizon)
 
         valid_idx = target.dropna().index.intersection(features.index)
@@ -182,8 +192,9 @@ class XGBoostPredictor:
             test_start = test_end - test_samples
             train_end = test_start
 
-            X_train = X.iloc[:train_end]
-            y_train = y.iloc[:train_end]
+            purged_train_end = train_end - horizon
+            X_train = X.iloc[:purged_train_end]
+            y_train = y.iloc[:purged_train_end]
             X_test = X.iloc[test_start:test_end]
             y_test = y.iloc[test_start:test_end]
 
@@ -233,6 +244,8 @@ class XGBoostPredictor:
     def predict(
         self,
         df: pd.DataFrame,
+        ihsg_df: pd.DataFrame | None = None,
+        sector_df: pd.DataFrame | None = None,
     ) -> dict[str, Any]:
         """Predict direction for given data.
 
@@ -248,7 +261,7 @@ class XGBoostPredictor:
         start_time = time.time()
 
         # Generate features
-        features = self.feature_engineer.generate_features(df)
+        features = self.feature_engineer.generate_features(df, ihsg_df=ihsg_df, sector_df=sector_df)
 
         if features.empty:
             raise ValueError("Could not generate features from data")
@@ -325,6 +338,7 @@ class XGBoostPredictor:
             # Save metadata
             meta_path = save_path.with_suffix(".meta.json")
             metadata = {
+                "feature_version": FEATURE_VERSION,
                 "feature_names": self.feature_names,
                 "training_metrics": self.training_metrics,
                 "params": self.params,
@@ -364,9 +378,17 @@ class XGBoostPredictor:
             if meta_path.exists():
                 with open(meta_path) as f:
                     metadata = json.load(f)
+                if metadata.get("feature_version") != FEATURE_VERSION:
+                    logger.warning("Model %s uses stale features; retrain it before inference", load_path)
+                    self.model = None
+                    return False
                 self.feature_names = metadata.get("feature_names", [])
                 self.training_metrics = metadata.get("training_metrics", {})
                 self.params = metadata.get("params", self.params)
+            else:
+                logger.warning("Model metadata is missing for %s; refusing potentially misaligned inference", load_path)
+                self.model = None
+                return False
 
             logger.info(f"Model loaded from {load_path}")
             return True

@@ -9,6 +9,8 @@ future information into a past analysis.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -23,6 +25,8 @@ if TYPE_CHECKING:
     from stockai.core.judgment import JudgmentProfile
 
 logger = logging.getLogger(__name__)
+_ihsg_history_lock = threading.Lock()
+_ihsg_history_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
 # Calendar days of history loaded before the analysis date: enough for a
 # 200-day SMA and 1-year returns (252 trading days) plus holidays.
@@ -161,6 +165,8 @@ def analyze_prices(
     until: date | None = None,
     profile: JudgmentProfile | None = None,
     forecast_days: int | None = None,
+    ihsg_prices: pd.DataFrame | None = None,
+    sector_prices: pd.DataFrame | None = None,
 ) -> BackdateResult:
     """Run the as-of analysis on daily prices that cover the date and what came after.
 
@@ -204,7 +210,7 @@ def analyze_prices(
     )
     signal = sig.signal_type.value
     trading_date = before["date"].iloc[-1].date()
-    forecast = _forecast(before, forecast_days)
+    forecast = _forecast(before, forecast_days, ihsg_prices, sector_prices)
 
     month_after = after.head(OUTCOME_HORIZONS["1 bulan"])
     latest = prices.iloc[-1]
@@ -240,15 +246,44 @@ def analyze_prices(
     )
 
 
-def _forecast(before: pd.DataFrame, days: int | None) -> dict[str, Any] | None:
+def _forecast(
+    before: pd.DataFrame,
+    days: int | None,
+    ihsg_prices: pd.DataFrame | None = None,
+    sector_prices: pd.DataFrame | None = None,
+) -> dict[str, Any] | None:
     """The forecast (default 7 trading days) as of the analysis date, or None when history is too short."""
     from stockai.core.forecast import DEFAULT_HORIZON, ForecastError, forecast_prices
 
     try:
-        return forecast_prices(before, horizon=days or DEFAULT_HORIZON).to_dict()
+        return forecast_prices(
+            before, horizon=days or DEFAULT_HORIZON,
+            ihsg_prices=ihsg_prices,
+            sector_prices=sector_prices,
+        ).to_dict()
     except ForecastError as e:
         logger.info("No forecast for this analysis: %s", e)
         return None
+
+
+def load_ihsg_prices() -> pd.DataFrame:
+    """Cached five-year IHSG history for as-of market-context features."""
+    with _ihsg_history_lock:
+        cached = _ihsg_history_cache.get("data")
+        if cached is not None and time.time() - _ihsg_history_cache["at"] < 6 * 60 * 60:
+            return cached.copy()
+        try:
+            from stockai.data.sources.yahoo import YahooFinanceSource
+
+            snapshot = YahooFinanceSource().get_index_snapshot("^JKSE", period="5y")
+            history = pd.DataFrame((snapshot or {}).get("history", []))
+            if not history.empty:
+                history["date"] = pd.to_datetime(history["date"])
+                _ihsg_history_cache.update(at=time.time(), data=history)
+                return history.copy()
+        except Exception as exc:
+            logger.warning("Could not load IHSG context for statistical forecast: %s", exc)
+        return pd.DataFrame(columns=["date", "close"])
 
 
 def load_prices(symbol: str, as_of: date, until: date | None = None) -> pd.DataFrame:
@@ -275,4 +310,7 @@ def run_backdate(
         raise BackdateError(f"Kode saham tidak valid: {symbol!r}")
     validate_as_of(as_of)
     validate_until(as_of, until)
-    return analyze_prices(symbol, as_of, load_prices(symbol, as_of, until), until, profile, forecast_days)
+    return analyze_prices(
+        symbol, as_of, load_prices(symbol, as_of, until), until, profile, forecast_days,
+        ihsg_prices=load_ihsg_prices(),
+    )

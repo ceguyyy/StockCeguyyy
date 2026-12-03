@@ -6,6 +6,30 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@keyframes stock-signal-marquee {
+    from { transform: translateX(0); }
+    to { transform: translateX(-50%); }
+}
+
+.stock-signal-marquee {
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.stock-signal-marquee-track {
+    display: flex;
+    width: max-content;
+    animation: stock-signal-marquee 48s linear infinite;
+}
+
+.stock-signal-marquee:hover .stock-signal-marquee-track {
+    animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .stock-signal-marquee-track { animation: none; }
+}
+
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;

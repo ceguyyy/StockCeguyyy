@@ -15,13 +15,13 @@ interface PageHeaderProps {
 
 export function PageHeader({ title, description, eyebrow, actions }: PageHeaderProps) {
   return (
-    <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <header className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6 sm:gap-4">
       <div className="min-w-0">
-        {eyebrow && <div className="mb-1 text-xs font-medium uppercase tracking-widest text-muted-foreground">{eyebrow}</div>}
-        <h1 className="font-heading text-3xl font-semibold tracking-tight">{title}</h1>
-        {description && <p className="mt-1 max-w-2xl text-muted-foreground">{description}</p>}
+        {eyebrow && <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{eyebrow}</div>}
+        <h1 className="font-heading text-2xl leading-tight font-semibold tracking-tight sm:text-3xl">{title}</h1>
+        {description && <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-base">{description}</p>}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
     </header>
   )
 }
@@ -37,10 +37,10 @@ interface StatProps {
 export function Stat({ label, value, hint, className }: StatProps) {
   return (
     <Card className={cn("gap-1 py-4", className)}>
-      <CardContent className="px-4">
+      <CardContent className="min-w-0 px-4">
         <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</div>
-        <div className="num mt-1 text-2xl font-semibold">{value}</div>
-        {hint && <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div>}
+        <div className="num mt-1 min-w-0 break-words text-xl leading-tight font-semibold sm:text-2xl">{value}</div>
+        {hint && <div className="mt-1 text-xs leading-relaxed text-muted-foreground">{hint}</div>}
       </CardContent>
     </Card>
   )

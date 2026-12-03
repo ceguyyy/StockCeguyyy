@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Bot, CalendarClock, CalendarSearch, DatabaseZap, Info, TriangleAlert } from "lucide-react"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 
 import { BackdateBatch } from "./BackdateBatch"
 import { type DatePreset, DatePresets, Field, FormFooter, SYMBOL_RE, SymbolInput } from "./form-parts"
@@ -13,7 +13,7 @@ import { EmptyState, ErrorState, LoadingRows, PageHeader } from "@/components/co
 import { AiVerdictBadge } from "@/components/common/ai-verdict"
 import { Expandable } from "@/components/common/expandable"
 import { DEFAULT_FORECAST_DAYS, ForecastHorizon } from "@/components/common/forecast-horizon"
-import { PriceChart } from "@/components/common/price-chart"
+import { PriceChart, projectMovingAverages } from "@/components/common/price-chart"
 import { DEFAULT_PARAMS, explainSignal, SignalWithReason, weightPct } from "@/components/common/signal-explain"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -27,12 +27,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, qs } from "@/lib/api"
 import { dateLabel, dateTimeLabel, num, pct, shiftIso, todayIso } from "@/lib/format"
+import { calculateTechnicalIndicators } from "@/lib/technical-indicators"
 import type { BackdateResult, PriceBar, SavedBackdate, Snapshot } from "@/lib/types"
 
-const HISTORY_LIMIT = 30
-const CHART_DAYS_BEFORE = 180
-const CHART_DAYS_AFTER = 190
-const MAX_CHART_DAYS = 3650
+const CHART_DAYS_BEFORE = 1825
 const HISTORY_KEY = ["backdate-history"] as const
 
 // ---------------------------------------------------------------- form
@@ -57,7 +55,7 @@ function BackdateForm({ initialSymbol, initialDate, initialUntil, onDone }: Form
   const [symbol, setSymbol] = useState(initialSymbol)
   const [date, setDate] = useState(initialDate)
   const [until, setUntil] = useState(initialUntil)
-  const [withAi, setWithAi] = useState(true)
+  const [withAi, setWithAi] = useState(false)
   const [forecastDays, setForecastDays] = useState(DEFAULT_FORECAST_DAYS)
   const today = todayIso()
 
@@ -197,19 +195,13 @@ function Indicators({ s }: { s: Snapshot }) {
 
 function defaultChartRange(r: BackdateResult): { start: string; end: string } {
   const today = todayIso()
-  const after = shiftIso(r.trading_date, CHART_DAYS_AFTER)
-  const end = r.until_date ?? (after < today ? after : today)
-  return { start: shiftIso(r.trading_date, -CHART_DAYS_BEFORE), end }
-}
-
-function daysBetween(a: string, b: string): number {
-  return (new Date(`${b}T00:00:00`).getTime() - new Date(`${a}T00:00:00`).getTime()) / 86_400_000
+  return { start: shiftIso(r.trading_date, -CHART_DAYS_BEFORE), end: r.until_date ?? today }
 }
 
 function ResultChart({ r }: { r: BackdateResult }) {
   const [range, setRange] = useState(() => defaultChartRange(r))
   const today = todayIso()
-  const rangeOk = !!range.start && !!range.end && range.start < range.end && range.end <= today && daysBetween(range.start, range.end) <= MAX_CHART_DAYS
+  const rangeOk = !!range.start && !!range.end && range.start < range.end && range.end <= today
   const { data, isLoading, error } = useQuery({
     queryKey: ["daily", r.symbol, range.start, range.end],
     queryFn: () => api.get<PriceBar[]>(`/api/prices/${r.symbol}/daily${qs(range)}`),
@@ -217,6 +209,11 @@ function ResultChart({ r }: { r: BackdateResult }) {
     enabled: rangeOk,
     placeholderData: (prev) => prev,
   })
+  const chartData = useMemo(() => {
+    if (!data) return []
+    const technical = calculateTechnicalIndicators(data.map((bar) => ({ date: bar.date.slice(0, 10), close: bar.close, volume: bar.volume })))
+    return projectMovingAverages(technical.map(({ signal, histogram, ...point }) => ({ ...point, macdSignal: signal, macdHistogram: histogram })))
+  }, [data])
   const shift = (key: "start" | "end", value: string) => setRange((cur) => ({ ...cur, [key]: value }))
 
   return (
@@ -231,7 +228,7 @@ function ResultChart({ r }: { r: BackdateResult }) {
           <Input id="chart-end" type="date" value={range.end} min={range.start} max={today} onChange={(e) => shift("end", e.target.value)} className="num h-8 w-40" />
         </div>
         <Button variant="ghost" size="sm" onClick={() => setRange(defaultChartRange(r))}>Reset</Button>
-        {!rangeOk && <span className="text-xs text-loss">Rentang tidak valid (maks ~10 tahun, tidak di masa depan).</span>}
+        {!rangeOk && <span className="text-xs text-loss">Rentang tidak valid atau tanggal akhir melewati hari ini.</span>}
       </div>
       {error ? (
         <ErrorState error={error} />
@@ -240,7 +237,7 @@ function ResultChart({ r }: { r: BackdateResult }) {
       ) : (
         <PriceChart
           key={`${range.start}|${range.end}|${data.length}`}
-          data={data.map((b) => ({ date: b.date.slice(0, 10), close: b.close }))}
+          data={chartData}
           markerDate={r.trading_date}
           markerLabel="tanggal analisa"
           pastForecast={r.forecast?.points.length ? { from: r.forecast.last_date, points: r.forecast.points } : null}
@@ -421,14 +418,14 @@ function ResultView({ saved }: { saved: SavedBackdate }) {
 
 function HistoryTable({ activeId, onOpen }: { activeId: number | null; onOpen: (id: number) => void }) {
   const { data, isLoading, error } = useQuery({
-    queryKey: [...HISTORY_KEY, HISTORY_LIMIT],
-    queryFn: () => api.get<SavedBackdate[]>(`/api/backdate/history${qs({ limit: HISTORY_LIMIT })}`),
+    queryKey: [...HISTORY_KEY, "all"],
+    queryFn: () => api.get<SavedBackdate[]>("/api/backdate/history"),
   })
   return (
     <Card className="py-0">
       <CardHeader className="pt-6">
         <CardTitle>Riwayat uji</CardTitle>
-        <CardDescription>{HISTORY_LIMIT} uji terakhir, tersimpan di komputer ini. Klik baris untuk membuka hasilnya.</CardDescription>
+        <CardDescription>Semua uji tersimpan di komputer ini. Klik baris untuk membuka hasilnya.</CardDescription>
       </CardHeader>
       <CardContent className="px-0">
         {error ? (

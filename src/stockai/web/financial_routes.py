@@ -55,6 +55,11 @@ def _to_period(value: Any) -> str | None:
 
 @financial_api_router.get("/stocks/{symbol}/financials/quarterly")
 def quarterly_financials(symbol: str) -> dict[str, Any]:
+    """Return up to 12 recent quarterly revenue, net income, and cash-flow rows.
+
+    Data is sourced from Yahoo Finance and cached for six hours. Values use the
+    source-provided units; unavailable statement fields are null.
+    """
     code = symbol.strip().upper()
     if not re.fullmatch(r"[A-Z0-9]{2,10}", code):
         raise HTTPException(status_code=422, detail="Kode saham tidak valid.")

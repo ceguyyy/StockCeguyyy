@@ -18,14 +18,15 @@ const POLARITY_STROKE = { gain: "text-gain", loss: "text-loss", flat: "text-mute
 /** 3-month close line; hover shows the date and close under the pointer. */
 function Sparkline({ history, trend }: { history: IndexSnapshot["history"]; trend: number | null }) {
   const [hover, setHover] = useState<number | null>(null)
-  if (history.length < 2) return null
-  const closes = history.map((h) => h.close)
+  const series = history.slice(-63)
+  if (series.length < 2) return null
+  const closes = series.map((h) => h.close)
   const min = Math.min(...closes)
   const max = Math.max(...closes)
   const x = (i: number) => (i / (history.length - 1)) * SPARK_W
   const y = (v: number) => SPARK_H - 2 - ((v - min) / (max - min || 1)) * (SPARK_H - 4)
   const line = closes.map((c, i) => `${x(i).toFixed(1)},${y(c).toFixed(1)}`).join(" ")
-  const point = hover === null ? null : history[hover]
+  const point = hover === null ? null : series[hover]
 
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect()

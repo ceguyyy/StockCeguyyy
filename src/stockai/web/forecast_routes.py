@@ -10,7 +10,7 @@ from datetime import date
 
 from fastapi import APIRouter, HTTPException, Query
 
-from stockai.core.backdate.analysis import BackdateError, analyze_prices, load_prices
+from stockai.core.backdate.analysis import BackdateError, analyze_prices, load_ihsg_prices, load_prices
 from stockai.core.forecast import DEFAULT_HORIZON, MAX_HORIZON, ForecastError, forecast_prices
 
 logger = logging.getLogger(__name__)
@@ -34,8 +34,9 @@ def stock_outlook(
         raise HTTPException(status_code=404, detail=f"Tidak ada data harga untuk {symbol}")
 
     try:
-        analysis = analyze_prices(symbol, today, prices)
-        forecast = forecast_prices(prices, horizon=days)
+        ihsg_prices = load_ihsg_prices()
+        analysis = analyze_prices(symbol, today, prices, ihsg_prices=ihsg_prices)
+        forecast = forecast_prices(prices, horizon=days, ihsg_prices=ihsg_prices)
     except (BackdateError, ForecastError) as e:
         raise HTTPException(status_code=422, detail=str(e))
 

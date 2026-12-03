@@ -26,6 +26,7 @@ ACTIVITY_TTL_SECONDS = 30 * 60
 _ownership_lock = threading.Lock()
 _ownership_cache: dict[str, dict[str, Any]] = {}
 _activity_cache: dict[str, dict[str, Any]] = {}
+_disclosure_cache: dict[str, dict[str, Any]] = {}
 
 
 def _entity_key(value: str) -> str:
@@ -223,4 +224,105 @@ def ownership_activity(symbol: str = Query(..., min_length=2, max_length=10)) ->
 
     with _ownership_lock:
         _activity_cache[code] = {"at": time.time(), "data": result}
+    return result
+
+
+@ownership_api_router.get("/idx/disclosures")
+def issuer_disclosures(symbol: str = Query(..., min_length=2, max_length=10)) -> dict[str, Any]:
+    """Recent official IDX announcements and disclosure documents for one issuer."""
+    code = symbol.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9]{2,10}", code):
+        raise HTTPException(status_code=422, detail="Kode saham tidak valid.")
+    now = time.time()
+    with _ownership_lock:
+        cached = _disclosure_cache.get(code)
+        if cached and now - cached["at"] < 30 * 60:
+            from stockai.data.usage import get_usage_tracker
+
+            get_usage_tracker().record("idx", "cache")
+            return cached["data"]
+
+    from stockai.data.usage import get_usage_tracker
+
+    date_to = date.today()
+    date_from = date_to - timedelta(days=365)
+    try:
+        with get_usage_tracker().track("idx"):
+            response = httpx.get(
+                IDX_ANNOUNCEMENTS_URL,
+                params={
+                    "kodeEmiten": code,
+                    "emitenType": "*",
+                    "indexFrom": 0,
+                    "pageSize": 100,
+                    "dateFrom": date_from.strftime("%Y%m%d"),
+                    "dateTo": date_to.strftime("%Y%m%d"),
+                    "lang": "id",
+                    "keyword": "",
+                },
+                headers={"Referer": IDX_ANNOUNCEMENTS_PAGE, "Accept": "application/json", "User-Agent": "StockAI/1.0"},
+                timeout=25,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        rows = payload.get("Replies") or payload.get("Items") or []
+        disclosures = []
+        for row in rows:
+            item = row.get("pengumuman") if isinstance(row.get("pengumuman"), dict) else row
+            title = str(item.get("JudulPengumuman") or item.get("Title") or item.get("PerihalPengumuman") or item.get("Perihal") or "").strip()
+            row_code = str(item.get("Kode_Emiten") or item.get("KodeEmiten") or item.get("Code") or "").strip().upper()
+            if not title or (row_code and row_code != code):
+                continue
+            raw_date = str(item.get("TglPengumuman") or item.get("PublishDate") or item.get("Date") or "")
+            if len(raw_date) >= 8 and raw_date[:8].isdigit() and raw_date[4] != "-":
+                published = f"{raw_date[:4]}-{raw_date[4:6]}-{raw_date[6:8]}"
+            else:
+                published = raw_date[:10]
+            normalized = title.casefold()
+            if any(word in normalized for word in ("laporan keuangan", "laporan tahunan", "financial statement")):
+                category = "Laporan"
+            elif any(word in normalized for word in ("dividen", "stock split", "pemecahan saham", "rights issue", "waran", "aksi korporasi")):
+                category = "Aksi korporasi"
+            elif any(word in normalized for word in ("rups", "rapat umum pemegang saham")):
+                category = "RUPS"
+            elif any(word in normalized for word in ("kepemilikan", "pemegang saham", "pemegang efek")):
+                category = "Kepemilikan"
+            elif any(word in normalized for word in ("suspensi", "penghentian sementara", "unusual market activity", "uma")):
+                category = "Perdagangan"
+            else:
+                category = "Keterbukaan"
+            attachments = row.get("attachments") or item.get("Attachments") or row.get("Attachments") or []
+            documents = []
+            for attachment in attachments:
+                raw_url = str(attachment.get("FullSavePath") or attachment.get("Url") or attachment.get("url") or "").strip()
+                if raw_url:
+                    documents.append({
+                        "name": str(attachment.get("OriginalFilename") or attachment.get("PDFFilename") or attachment.get("FileName") or "Dokumen BEI"),
+                        "url": urljoin(IDX_BASE, raw_url),
+                    })
+            disclosures.append({
+                "id": str(item.get("Id") or item.get("AnnouncementNo") or f"{code}-{raw_date}-{title}"),
+                "date": published,
+                "title": title,
+                "category": category,
+                "documents": documents,
+            })
+        disclosures.sort(key=lambda entry: entry["date"], reverse=True)
+        result = {
+            "symbol": code,
+            "disclosures": disclosures,
+            "period_from": date_from.isoformat(),
+            "period_to": date_to.isoformat(),
+            "source": "BEI",
+            "source_url": f"{IDX_ANNOUNCEMENTS_PAGE}?search={code}",
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
+        }
+    except Exception as exc:
+        logger.warning("IDX disclosures fetch failed for %s: %s", code, exc)
+        if cached:
+            return cached["data"]
+        raise HTTPException(status_code=502, detail=f"Keterbukaan informasi BEI untuk {code} tidak tersedia.") from exc
+
+    with _ownership_lock:
+        _disclosure_cache[code] = {"at": time.time(), "data": result}
     return result

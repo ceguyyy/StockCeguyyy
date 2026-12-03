@@ -22,7 +22,11 @@ def create_app() -> FastAPI:
     """
     app = FastAPI(
         title="StockAI Dashboard",
-        description="AI-Powered Indonesian Stock Analysis Dashboard",
+        description=(
+            "API dashboard analisis saham Indonesia. Dokumentasi interaktif tersedia "
+            "di /api/docs; endpoint fundamental BEI menyertakan field screener mentah, "
+            "dan endpoint financials menyajikan laporan kuartalan yang tersedia."
+        ),
         version=__version__,
         docs_url="/api/docs",
         redoc_url="/api/redoc",

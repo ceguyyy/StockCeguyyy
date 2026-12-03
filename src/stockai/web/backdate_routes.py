@@ -15,7 +15,7 @@ from stockai.core.backdate import (
     get_analysis,
     list_analyses,
 )
-from stockai.core.backdate.repository import DEFAULT_HISTORY_LIMIT, MAX_HISTORY_LIMIT
+from stockai.core.backdate.repository import list_analyses
 from stockai.core.forecast import DEFAULT_HORIZON, MAX_HORIZON
 from stockai.web.security import require_local_same_origin
 
@@ -27,7 +27,7 @@ backdate_api_router = APIRouter(tags=["backdate"])
 class BackdateIn(BaseModel):
     symbol: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$", examples=["BBCA"])
     date: Date = Field(examples=["2025-06-30"])
-    ai: bool = Field(default=True, description="Add AI commentary (needs a configured LLM)")
+    ai: bool = Field(default=False, description="Add AI commentary (needs a configured LLM)")
     until: Optional[Date] = Field(
         default=None, description="Evaluate what happened only up to this date (default: latest)"
     )
@@ -92,7 +92,7 @@ def create_backdate(body: BackdateIn) -> BackdateOut:
 @backdate_api_router.get("/backdate/history", response_model=list[HistoryItemOut])
 def backdate_history(
     symbol: Optional[str] = Query(None, max_length=10),
-    limit: int = Query(DEFAULT_HISTORY_LIMIT, ge=1, le=MAX_HISTORY_LIMIT),
+    limit: Optional[int] = Query(None, ge=1),
 ) -> list[HistoryItemOut]:
     """Saved analyses, newest first (without the full result)."""
     return [
@@ -112,7 +112,7 @@ class BatchIn(BaseModel):
     end: Date = Field(examples=["2026-11-27"])
     step: Literal["daily", "weekly", "monthly"] = "weekly"
     forecast_days: int = Field(default=DEFAULT_HORIZON, ge=1, le=MAX_HORIZON)
-    ai: bool = Field(default=False, description="AI commentary for every date (slow; max 20 dates)")
+    ai: bool = Field(default=False, description="AI commentary for every date (slower; disabled by default)")
     skip_existing: bool = Field(default=True, description="Skip dates that already have an analysis")
 
 
@@ -139,12 +139,62 @@ def create_backdate_batch(body: BatchIn) -> dict[str, Any]:
 @backdate_api_router.get("/backdate/forecasts")
 def backdate_forecasts(
     symbol: str = Query(..., min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$"),
-    limit: int = Query(120, ge=1, le=200),
+    limit: Optional[int] = Query(None, ge=1),
 ) -> list[dict[str, Any]]:
     """Forecasts saved with backdate analyses of a symbol, newest trading date first."""
     from stockai.core.backdate.batch import forecast_history
 
     return forecast_history(symbol, limit)
+
+
+@backdate_api_router.get("/backdate/forecast-quality")
+def backdate_forecast_quality(
+    limit: Optional[int] = Query(None, ge=1),
+) -> dict[str, Any]:
+    """Aggregate saved statistical forecast backtests by horizon and OOS baseline."""
+    by_horizon: dict[int, list[dict[str, Any]]] = {}
+    for analysis in list_analyses(limit=limit):
+        forecast = analysis.result.get("forecast") or {}
+        backtest = forecast.get("backtest") or {}
+        if not forecast or backtest.get("in_sample", True):
+            continue
+        try:
+            horizon = int(forecast.get("horizon") or len(forecast.get("points") or []))
+            samples = int(backtest.get("samples") or 0)
+        except (TypeError, ValueError):
+            continue
+        if horizon < 1 or samples < 1:
+            continue
+        by_horizon.setdefault(horizon, []).append({"samples": samples, **backtest})
+
+    horizons = []
+    for horizon, rows in sorted(by_horizon.items()):
+        samples = sum(row["samples"] for row in rows)
+        comparable = [
+            row for row in rows
+            if isinstance(row.get("mape_last_pct"), (int, float))
+            and isinstance(row.get("baseline_mape_last_pct"), (int, float))
+        ]
+
+        def weighted(key: str, source: list[dict[str, Any]] = rows) -> float | None:
+            available = [(row[key], row["samples"]) for row in source if isinstance(row.get(key), (int, float))]
+            total = sum(weight for _, weight in available)
+            return round(sum(value * weight for value, weight in available) / total, 2) if total else None
+
+        model_error = weighted("mape_last_pct", comparable) if comparable else weighted("mape_last_pct")
+        baseline_error = weighted("baseline_mape_last_pct", comparable)
+        horizons.append({
+            "horizon": horizon,
+            "forecast_runs": len(rows),
+            "samples": samples,
+            "comparison_samples": sum(row["samples"] for row in comparable),
+            "model_mape_pct": model_error,
+            "baseline_mape_pct": baseline_error,
+            "model_better_pct": round((baseline_error - model_error) / baseline_error * 100, 2) if model_error is not None and baseline_error not in (None, 0) else None,
+            "direction_hit_pct": weighted("direction_hit_last_pct"),
+            "band_coverage_pct": weighted("band_coverage_pct"),
+        })
+    return {"source_runs": sum(item["forecast_runs"] for item in horizons), "horizons": horizons}
 
 
 @backdate_api_router.get("/backdate/{analysis_id}", response_model=SavedOut)
@@ -176,9 +226,6 @@ class DailyPriceOut(BaseModel):
     volume: int
 
 
-MAX_PRICE_RANGE_DAYS = 3660
-
-
 @backdate_api_router.get("/prices/{symbol}/daily", response_model=list[DailyPriceOut])
 def daily_prices(
     symbol: str,
@@ -192,8 +239,8 @@ def daily_prices(
 
     if not symbol.isalnum() or len(symbol) > 10:
         raise HTTPException(status_code=422, detail="Kode saham tidak valid")
-    if start > end or (end - start).days > MAX_PRICE_RANGE_DAYS:
-        raise HTTPException(status_code=422, detail="Rentang tanggal tidak valid (maks ~10 tahun)")
+    if start > end:
+        raise HTTPException(status_code=422, detail="Rentang tanggal tidak valid")
     df = YahooFinanceSource().get_price_history(
         symbol.upper(),
         start=datetime(start.year, start.month, start.day),

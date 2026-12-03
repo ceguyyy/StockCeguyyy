@@ -7,6 +7,7 @@ import { AppShell } from "@/components/layout/AppShell"
 // One chunk per page: recharts / react-markdown load only where they are used.
 const HomePage = lazy(() => import("@/features/home/HomePage").then((m) => ({ default: m.HomePage })))
 const StocksPage = lazy(() => import("@/features/stocks/StocksPage").then((m) => ({ default: m.StocksPage })))
+const ScreenerPage = lazy(() => import("@/features/stocks/ScreenerPage").then((m) => ({ default: m.ScreenerPage })))
 const CorporateCalendarPage = lazy(() => import("@/features/calendar/CorporateCalendarPage").then((m) => ({ default: m.CorporateCalendarPage })))
 const IhsgPage = lazy(() => import("@/features/stocks/IhsgPage").then((m) => ({ default: m.IhsgPage })))
 const AnalyzePage = lazy(() => import("@/features/analyze/AnalyzePage").then((m) => ({ default: m.AnalyzePage })))
@@ -38,6 +39,7 @@ export function App() {
       <Route element={<AppShell />}>
         <Route index element={page(<HomePage />)} />
         <Route path="stocks" element={page(<StocksPage />)} />
+        <Route path="screener" element={page(<ScreenerPage />)} />
         <Route path="liquidity" element={page(<LiquidityPage />)} />
         <Route path="dividends" element={page(<DividendSeasonalityPage />)} />
         <Route path="calendar" element={page(<CorporateCalendarPage />)} />

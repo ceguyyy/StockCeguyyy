@@ -202,6 +202,48 @@ async def get_sentiment(
     return await _cached_sentiment(symbol, days)
 
 
+@api_router.get("/market/ihsg/news")
+async def get_ihsg_market_news(
+    days: int = Query(14, ge=1, le=30, description="Days of general Indonesian market news"),
+    refresh: bool = Query(False, description="Ignore cached market news"),
+) -> dict:
+    """Recent general Indonesian market news, suitable for the IHSG page."""
+    if refresh:
+        from stockai.data.cache import get_cache
+
+        cache = get_cache()
+        cache.delete(cache._make_key("ihsg_market_news", days))
+    return await _cached_ihsg_market_news(days)
+
+
+@async_cached("ihsg_market_news", ttl=600)
+async def _cached_ihsg_market_news(days: int) -> dict:
+    from datetime import timedelta, timezone
+
+    from stockai.core.sentiment import NewsAggregator
+
+    articles = NewsAggregator().get_market_news(max_articles=30)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    recent = []
+    for article in articles:
+        published = article.published_at
+        if published is not None:
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=timezone.utc)
+            if published < cutoff:
+                continue
+        recent.append(article)
+    return {
+        "symbol": "IHSG",
+        "period_days": days,
+        "article_count": len(recent),
+        "articles": [article.to_dict() for article in recent],
+        "source": "Google News RSS · pencarian berita pasar Indonesia",
+        "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "message": "Berita merangkum pasar Indonesia secara umum, bukan berita untuk satu emiten.",
+    }
+
+
 @async_cached(SENTIMENT_CACHE_PREFIX)
 async def _cached_sentiment(symbol: str, days: int) -> dict:
     """Fetch news and score sentiment. Called positionally so the cache key is (symbol, days)."""

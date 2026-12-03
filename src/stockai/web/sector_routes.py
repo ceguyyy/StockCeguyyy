@@ -1,9 +1,4 @@
-"""Stocks grouped by IDX-IC sector, with prices: GET /api/sectors.
-
-The stock universe is the local listing (stockai.data.listings): IDX30, LQ45 and
-other notable IDX stocks, not every listed company. Any other IDX code still
-works on the Analyze page; it just is not in these cards.
-"""
+"""Stocks grouped by IDX-IC sector, with official daily prices from IDX."""
 
 from __future__ import annotations
 
@@ -37,17 +32,51 @@ SECTOR_LABELS = {
     "Healthcare": "Kesehatan",
 }
 
+# IDX's company profile feed can occasionally put an issuer name in `Sektor`.
+# Use the IDX-IC industry to recover the sector for known classifications.
+INDUSTRY_SECTOR_FALLBACKS = {
+    "Logam & Mineral": "Barang Baku",
+    "Barang Kimia": "Barang Baku",
+    "Material Konstruksi": "Barang Baku",
+    "Wadah & Kemasan": "Barang Baku",
+    "Produk Kayu & Kertas": "Barang Baku",
+}
+
+
+def _company_sector(raw_sector: Any, industry: Any, name: str) -> str | None:
+    sector = str(raw_sector or "").strip()
+    industry = str(industry or "").strip()
+    # An issuer name is not a valid sector label; prefer the known IDX-IC
+    # industry mapping instead of creating a one-company sector group.
+    if sector.casefold() == name.strip().casefold():
+        return INDUSTRY_SECTOR_FALLBACKS.get(industry, sector)
+    return sector or None
+
 _quotes_lock = threading.Lock()
 _quotes_cache: dict[str, Any] = {"at": 0.0, "data": {}}
 
 IDX_BASE = "https://www.idx.id"
 IDX_PROFILES_URL = f"{IDX_BASE}/primary/ListedCompany/GetCompanyProfiles"
 IDX_PROFILES_PAGE = f"{IDX_BASE}/id/perusahaan-tercatat/profil-perusahaan-tercatat/"
+IDX_STOCK_SUMMARY_URL = f"{IDX_BASE}/primary/TradingSummary/GetStockSummary"
+IDX_STOCK_SUMMARY_PAGE = f"{IDX_BASE}/id/data-pasar/ringkasan-perdagangan/ringkasan-saham/"
+IDX_BROKER_SUMMARY_URL = f"{IDX_BASE}/primary/TradingSummary/GetBrokerSummary"
+IDX_BROKER_SUMMARY_PAGE = f"{IDX_BASE}/id/data-pasar/ringkasan-perdagangan/ringkasan-broker/"
+IDX_STOCK_SCREENER_URL = f"{IDX_BASE}/support/stock-screener/api/v1/stock-screener/get"
+IDX_STOCK_SCREENER_PAGE = f"{IDX_BASE}/id/investhub/stock-screener/"
 LISTINGS_TTL_SECONDS = 24 * 60 * 60
 _listings_lock = threading.Lock()
 _listings_cache: dict[str, Any] = {"at": 0.0, "data": []}
 _universe_quotes_lock = threading.Lock()
 _universe_quote_cache: dict[str, Any] = {"at": 0.0, "data": {}}
+_screener_cache_lock = threading.Lock()
+_screener_cache: dict[str, dict[str, Any]] = {}
+_stock_summary_cache_lock = threading.Lock()
+_stock_summary_cache: dict[str, dict[str, Any]] = {}
+_broker_summary_cache: dict[str, Any] = {"at": 0.0, "data": None}
+_broker_summary_lock = threading.Lock()
+_stock_screener_cache: dict[str, Any] = {"at": 0.0, "rows": {}}
+_stock_screener_lock = threading.Lock()
 
 
 def _listed_companies() -> list[dict[str, Any]]:
@@ -79,11 +108,12 @@ def _listed_companies() -> list[dict[str, Any]]:
                 logo_path = str(row.get("Logo") or "").strip()
                 if not symbol or not name or row.get("EfekEmiten_Saham") is False:
                     continue
+                industry = str(row.get("Industri") or "").strip() or None
                 companies.append({
                     "symbol": symbol,
                     "name": name,
-                    "sector": str(row.get("Sektor") or "").strip() or None,
-                    "industry": str(row.get("Industri") or "").strip() or None,
+                    "sector": _company_sector(row.get("Sektor"), industry, name),
+                    "industry": industry,
                     "listing_date": str(row.get("TanggalPencatatan") or "")[:10] or None,
                     "logo_url": urljoin(IDX_BASE, logo_path) if logo_path else None,
                 })
@@ -96,6 +126,261 @@ def _listed_companies() -> list[dict[str, Any]]:
             if _listings_cache["data"]:
                 return _listings_cache["data"]
             raise HTTPException(status_code=502, detail="Daftar saham BEI sedang tidak tersedia.") from exc
+
+
+def _field_value(row: dict[str, Any], *names: str) -> Any:
+    normalized = {"".join(char.casefold() for char in str(key) if char.isalnum()): value for key, value in row.items()}
+    for name in names:
+        value = normalized.get("".join(char.casefold() for char in name if char.isalnum()))
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _idx_rows(payload: Any) -> list[dict[str, Any]]:
+    """Unwrap the common IDX JSON response shapes."""
+    rows: Any = payload
+    for _ in range(3):
+        if isinstance(rows, list):
+            return [row for row in rows if isinstance(row, dict)]
+        if not isinstance(rows, dict):
+            return []
+        rows = next((rows[key] for key in ("Replies", "Items", "data", "Data", "result", "Result") if key in rows), [])
+    return rows if isinstance(rows, list) else []
+
+
+@sector_api_router.get("/idx/fundamentals")
+def idx_fundamentals(symbol: str = Query(..., min_length=2, max_length=10, pattern="^[A-Za-z0-9]+$")) -> dict[str, Any]:
+    """Return official IDX Stock Screener fundamentals, classifications, and status.
+
+    Includes normalized common metrics and ``raw_fundamentals`` with every field
+    returned for the issuer by the BEI screener feed. Cached for one hour.
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    code = symbol.strip().upper()
+    with _stock_screener_lock:
+        now = time.time()
+        cached_row = _stock_screener_cache["rows"].get(code)
+        if cached_row and now - _stock_screener_cache["at"] < 60 * 60:
+            from stockai.data.usage import get_usage_tracker
+
+            get_usage_tracker().record("idx", "cache")
+            return cached_row
+        try:
+            from stockai.data.usage import get_usage_tracker
+
+            if now - _stock_screener_cache["at"] >= 60 * 60 or not _stock_screener_cache["rows"]:
+                with get_usage_tracker().track("idx"):
+                    response = httpx.get(
+                        IDX_STOCK_SCREENER_URL,
+                        params={"lang": "id"},
+                        headers={"Referer": IDX_STOCK_SCREENER_PAGE, "Accept": "application/json", "User-Agent": "StockAI/1.0"},
+                        timeout=25,
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
+                rows = payload.get("results", []) if isinstance(payload, dict) else []
+                _stock_screener_cache.update(at=time.time(), rows={str(row.get("stockCode") or "").upper(): row for row in rows if isinstance(row, dict)})
+            row = _stock_screener_cache["rows"].get(code)
+            if not row:
+                raise HTTPException(status_code=404, detail=f"Data screener BEI untuk {code} tidak ditemukan.")
+            return {
+                "symbol": code,
+                "raw_fundamentals": row,
+                "company_name": _field_value(row, "companyName"),
+                "sector": _field_value(row, "sector"),
+                "sub_sector": _field_value(row, "subSector"),
+                "industry": _field_value(row, "industry"),
+                "sub_industry": _field_value(row, "subIndustry"),
+                "indices": _field_value(row, "indexCode"),
+                "market_cap": _field_value(row, "marketCapital"),
+                "revenue": _field_value(row, "tRevenue"),
+                "npm": _field_value(row, "npm"),
+                "per": _field_value(row, "per"),
+                "pbv": _field_value(row, "pbv"),
+                "roa": _field_value(row, "roa"),
+                "roe": _field_value(row, "roe"),
+                "der": _field_value(row, "der"),
+                "change_4w": _field_value(row, "week4PC"),
+                "change_13w": _field_value(row, "week13PC"),
+                "change_26w": _field_value(row, "week26PC"),
+                "change_52w": _field_value(row, "week52PC"),
+                "change_mtd": _field_value(row, "mtdpc"),
+                "change_ytd": _field_value(row, "ytdpc"),
+                "uma_date": _field_value(row, "umaDate"),
+                "notation": _field_value(row, "notation"),
+                "trading_status": _field_value(row, "status"),
+                "corporate_action": _field_value(row, "corpAction"),
+                "corporate_action_date": _field_value(row, "corpActionDate"),
+                "source": "BEI Stock Screener",
+                "source_url": f"{IDX_STOCK_SCREENER_PAGE}?search={code}",
+                "period_note": "Kapitalisasi dan perubahan harga memakai acuan akhir bulan; rasio memakai laporan keuangan terakhir yang disampaikan emiten.",
+                "updated_at": datetime.fromtimestamp(_stock_screener_cache["at"], tz=ZoneInfo("Asia/Jakarta")).isoformat(timespec="seconds"),
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("IDX fundamentals fetch failed for %s: %s", code, exc)
+            raise HTTPException(status_code=502, detail=f"Data screener BEI untuk {code} belum tersedia.") from exc
+
+
+@sector_api_router.get("/idx/stock-summary")
+def idx_stock_summary(symbol: str = Query(..., min_length=2, max_length=10, pattern="^[A-Za-z0-9]+$")) -> dict[str, Any]:
+    """Latest official IDX daily trading summary for one listed share."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    code = symbol.upper()
+    with _stock_summary_cache_lock:
+        now = time.time()
+        cached = _stock_summary_cache.get(code)
+        if cached and now - cached["at"] < 5 * 60:
+            from stockai.data.usage import get_usage_tracker
+
+            get_usage_tracker().record("idx", "cache")
+            return cached["data"]
+        try:
+            from stockai.data.usage import get_usage_tracker
+
+            with get_usage_tracker().track("idx"):
+                response = httpx.get(
+                    IDX_STOCK_SUMMARY_URL,
+                    params={
+                        "start": 0, "length": 2000,
+                        "date": datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%Y%m%d"),
+                        "board": "RG", "lang": "id-id", "language": "id-id",
+                    },
+                    headers={"Referer": IDX_STOCK_SUMMARY_PAGE, "Accept": "application/json", "User-Agent": "StockAI/1.0"},
+                    timeout=25,
+                )
+                response.raise_for_status()
+                payload = response.json()
+            rows = _idx_rows(payload)
+            row = next((item for item in rows if isinstance(item, dict) and str(_field_value(item, "KodeSaham", "StockCode", "KodeEmiten", "Code") or "").strip().upper() == code), None)
+            if not row and cached:
+                return cached["data"]
+            if not row:
+                raise HTTPException(status_code=404, detail=f"Ringkasan perdagangan BEI untuk {code} belum tersedia hari ini.")
+            result = {
+                "symbol": code,
+                "date": _field_value(row, "Tanggal", "Date", "LastTradingDate", "TglPerdagangan"),
+                "previous": _field_value(row, "Previous", "Prev", "PreviousPrice", "HargaSebelumnya"),
+                "open": _field_value(row, "Open", "OpenPrice", "HargaPembukaan"),
+                "first_trade": _field_value(row, "FirstTrade", "FirstTradePrice", "HargaTransaksiPertama"),
+                "high": _field_value(row, "High", "HighPrice", "Tertinggi"),
+                "low": _field_value(row, "Low", "LowPrice", "Terendah"),
+                "close": _field_value(row, "Close", "ClosePrice", "Penutupan"),
+                "change": _field_value(row, "Change", "Selisih", "Perubahan"),
+                "volume": _field_value(row, "Volume", "VolumeShare"),
+                "value": _field_value(row, "Value", "Nilai", "TradingValue"),
+                "frequency": _field_value(row, "Frequency", "Frekuensi", "TradeFrequency"),
+                "bid": _field_value(row, "Bid", "BidPrice", "HargaBeli"),
+                "bid_volume": _field_value(row, "BidVolume", "VolumeBid"),
+                "offer": _field_value(row, "Offer", "OfferPrice", "HargaJual"),
+                "offer_volume": _field_value(row, "OfferVolume", "VolumeOffer"),
+                "index_individual": _field_value(row, "IndexIndividual", "IndeksIndividual"),
+                "foreign_buy": _field_value(row, "ForeignBuy", "PembelianAsing"),
+                "foreign_sell": _field_value(row, "ForeignSell", "PenjualanAsing"),
+                "non_regular_volume": _field_value(row, "NonRegularVolume", "VolumeNonRegular"),
+                "non_regular_value": _field_value(row, "NonRegularValue", "NilaiNonRegular"),
+                "non_regular_frequency": _field_value(row, "NonRegularFrequency", "FrekuensiNonRegular"),
+                "remarks": _field_value(row, "Remarks", "Keterangan", "Status"),
+                "special_notations": _field_value(row, "SpecialNotation", "SpecialNotations", "NotasiKhusus", "Notasi"),
+                "board": _field_value(row, "Board", "ListingBoard", "PapanPencatatan"),
+                "margin_eligible": _field_value(row, "MarginEligible", "Marginable", "IsMargin", "Margin"),
+                "short_selling_eligible": _field_value(row, "ShortSellingEligible", "ShortSellEligible", "IsShortSelling", "ShortSelling"),
+                "listed_shares": _field_value(row, "ListedShares", "ListedShare", "TotalListedShares", "JumlahSahamTercatat", "SahamTercatat"),
+                "tradable_shares": _field_value(row, "TradebleShares", "TradableShares", "TradeableShares", "JumlahSahamDapatDiperdagangkan", "SahamDapatDiperdagangkan"),
+                "source": "BEI",
+                "source_url": f"{IDX_STOCK_SUMMARY_PAGE}?kode={code}",
+                "updated_at": datetime.now(ZoneInfo("Asia/Jakarta")).isoformat(),
+            }
+            _stock_summary_cache[code] = {"at": time.time(), "data": result}
+            return result
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("IDX stock summary failed for %s: %s", code, exc)
+            if cached:
+                return cached["data"]
+            raise HTTPException(status_code=502, detail=f"Ringkasan perdagangan BEI untuk {code} tidak tersedia.") from exc
+
+
+@sector_api_router.get("/idx/broker-summary")
+def idx_broker_summary() -> dict[str, Any]:
+    """Latest official IDX broker summary, which covers the market as a whole."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    with _broker_summary_lock:
+        now = time.time()
+        cached = _broker_summary_cache.get("data")
+        if cached and now - _broker_summary_cache["at"] < 5 * 60:
+            from stockai.data.usage import get_usage_tracker
+
+            get_usage_tracker().record("idx", "cache")
+            return cached
+        try:
+            from stockai.data.usage import get_usage_tracker
+
+            trading_date = datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%Y%m%d")
+            with get_usage_tracker().track("idx"):
+                response = httpx.get(
+                    IDX_BROKER_SUMMARY_URL,
+                    params={"length": 2000, "start": 0, "date": trading_date},
+                    headers={"Referer": IDX_BROKER_SUMMARY_PAGE, "Accept": "application/json", "User-Agent": "StockAI/1.0"},
+                    timeout=25,
+                )
+                response.raise_for_status()
+                payload = response.json()
+            rows = _idx_rows(payload)
+            brokers = []
+            for row in rows:
+                code = str(_field_value(row, "IDFirm", "FirmCode", "KodeBroker", "Code") or "").strip()
+                name = str(_field_value(row, "FirmName", "BrokerName", "NamaBroker", "Name") or "").strip()
+                if not code and not name:
+                    continue
+                brokers.append({
+                    "code": code or "–",
+                    "name": name or code,
+                    "volume": _field_value(row, "Volume", "TradingVolume"),
+                    "value": _field_value(row, "Value", "TradingValue", "Nilai"),
+                    "frequency": _field_value(row, "Frequency", "TradeFrequency", "Frekuensi"),
+                })
+            if not brokers:
+                raise ValueError("IDX returned no broker rows")
+            def sortable_value(item: dict[str, Any]) -> float:
+                raw = item.get("value")
+                if isinstance(raw, (int, float)):
+                    return float(raw)
+                digits = "".join(char for char in str(raw or "") if char.isdigit() or char in ".,-")
+                if digits.count(".") > 1 or ("." in digits and "," in digits):
+                    digits = digits.replace(".", "").replace(",", ".")
+                elif "," in digits:
+                    digits = digits.replace(",", ".")
+                try:
+                    return float(digits)
+                except ValueError:
+                    return 0.0
+
+            brokers.sort(key=sortable_value, reverse=True)
+            result = {
+                "date": _field_value(rows[0], "Date", "Tanggal") if rows else trading_date,
+                "brokers": brokers[:20],
+                "scope": "marketwide",
+                "source": "BEI",
+                "source_url": IDX_BROKER_SUMMARY_PAGE,
+                "updated_at": datetime.now(ZoneInfo("Asia/Jakarta")).isoformat(),
+            }
+            _broker_summary_cache.update(at=time.time(), data=result)
+            return result
+        except Exception as exc:
+            logger.warning("IDX broker summary fetch failed: %s", exc)
+            if cached:
+                return cached
+            raise HTTPException(status_code=502, detail="Ringkasan broker BEI belum tersedia.") from exc
 
 
 def _universe_quotes(symbols: list[str]) -> dict[str, dict[str, Any]]:
@@ -168,18 +453,163 @@ def list_all_listed_stocks(
     }
 
 
-def _quotes(symbols: list[str], refresh: bool) -> tuple[dict[str, dict[str, Any]], float]:
-    """Batch quotes, cached for QUOTES_TTL_SECONDS so the page does not hammer Yahoo."""
+@sector_api_router.get("/screener")
+def stock_screener(
+    index: str = Query("ALL", pattern="^(ALL|IDX30|LQ45|JII70|COMBINED)$"),
+) -> dict[str, Any]:
+    """Daily quote and technical metrics for all IDX shares or a selected index universe."""
+    from datetime import datetime, timezone
+
+    from stockai.data.listings import get_idx30_list, get_jii70_list, get_lq45_list
     from stockai.data.sources.yahoo import YahooFinanceSource
+
+    membership = {
+        "IDX30": set(get_idx30_list()),
+        "LQ45": set(get_lq45_list()),
+        "JII70": set(get_jii70_list()),
+    }
+    all_companies = _listed_companies()
+    companies = {company["symbol"]: company for company in all_companies}
+    if index == "ALL":
+        ordered_symbols = sorted(companies)
+    else:
+        members = set.union(*membership.values()) if index == "COMBINED" else membership[index]
+        ordered_symbols = sorted(members)
+
+    with _screener_cache_lock:
+        now = time.time()
+        cached = _screener_cache.get(index)
+        if cached and now - cached["fetched_at"] < 15 * 60:
+            snapshots = cached["snapshots"]
+            fetched_at = cached["fetched_at"]
+        else:
+            source = YahooFinanceSource()
+            snapshots = {}
+            # Yahoo's multi-ticker endpoint becomes unreliable for a whole
+            # exchange-sized universe. Fetch bounded batches and keep partial
+            # results so every IDX issuer remains searchable in the screener.
+            for offset in range(0, len(ordered_symbols), 80):
+                snapshots.update(source.get_technical_snapshots(ordered_symbols[offset:offset + 80], period="1y"))
+            if snapshots or index == "ALL":
+                fetched_at = time.time()
+                _screener_cache[index] = {"fetched_at": fetched_at, "snapshots": snapshots}
+            elif cached:
+                snapshots = cached["snapshots"]
+                fetched_at = cached["fetched_at"]
+            else:
+                raise HTTPException(status_code=503, detail="Data screener dari Yahoo Finance sedang tidak tersedia.")
+
+    stocks = []
+    for symbol in ordered_symbols:
+        company = companies.get(symbol, {})
+        quote = snapshots.get(symbol, {})
+        sector = company.get("sector")
+        stocks.append({
+            "symbol": symbol,
+            "name": company.get("name", symbol),
+            "sector": SECTOR_LABELS.get(sector, sector) if sector else None,
+            **quote,
+        })
+    dates = [stock.get("price_date") for stock in stocks if stock.get("price_date")]
+    return {
+        "index": index,
+        "source": "Yahoo Finance (harga dan indikator) · BEI (nama dan sektor)",
+        "updated_at": datetime.fromtimestamp(fetched_at, tz=timezone.utc).isoformat(),
+        "price_date": max(dates) if dates else None,
+        "count": len(stocks),
+        "stocks": stocks,
+    }
+
+
+def _quotes(symbols: list[str], refresh: bool) -> tuple[dict[str, dict[str, Any]], float]:
+    """Fetch the market-wide IDX daily summary once and cache quotes by symbol."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
 
     with _quotes_lock:
         fresh = time.time() - _quotes_cache["at"] < QUOTES_TTL_SECONDS
         if fresh and not refresh and _quotes_cache["data"]:
             return _quotes_cache["data"], _quotes_cache["at"]
         try:
-            data = YahooFinanceSource().get_daily_quotes(symbols)
+            from stockai.data.usage import get_usage_tracker
+
+            with get_usage_tracker().track("idx"):
+                response = httpx.get(
+                    IDX_STOCK_SUMMARY_URL,
+                    params={
+                        "start": 0,
+                        "length": 2000,
+                        "date": datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%Y%m%d"),
+                        "board": "RG",
+                        "lang": "id-id",
+                        "language": "id-id",
+                    },
+                    headers={"Referer": IDX_STOCK_SUMMARY_PAGE, "Accept": "application/json", "User-Agent": "StockAI/1.0"},
+                    timeout=25,
+                )
+                response.raise_for_status()
+                rows = _idx_rows(response.json())
+
+            wanted = set(symbols)
+            data: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                symbol = str(_field_value(row, "StockCode", "KodeSaham", "KodeEmiten", "Code") or "").strip().upper()
+                if not symbol or symbol not in wanted:
+                    continue
+
+                def number(*fields: str) -> float | None:
+                    raw = _field_value(row, *fields)
+                    if isinstance(raw, (int, float)):
+                        return float(raw)
+                    if raw is None:
+                        return None
+                    try:
+                        return float(str(raw).strip().replace(",", ""))
+                    except ValueError:
+                        return None
+
+                price = number("Close", "ClosePrice", "Penutupan")
+                previous = number("Previous", "Prev", "PreviousPrice", "HargaSebelumnya")
+                change = number("Change", "Selisih", "Perubahan")
+                volume = number("Volume", "VolumeShare")
+                turnover = number("Value", "TradingValue", "Nilai")
+                change_percent = number("percentage", "persen", "ChangePercent", "PercentChange")
+                if change_percent is None and price is not None and previous:
+                    change_percent = (price / previous - 1) * 100
+                data[symbol] = {
+                    "price": price,
+                    "previous_close": previous,
+                    "change": change,
+                    "change_percent": change_percent,
+                    "volume": int(volume) if volume is not None else None,
+                    "turnover": turnover,
+                    "date": str(_field_value(row, "Date", "Tanggal", "LastTradingDate") or "")[:10] or None,
+                    "source": "BEI",
+                }
+            # The market-wide IDX feed can omit a small number of listed codes
+            # (for example, when a share has no regular-board trade that day).
+            # Fill only those gaps from Yahoo's latest daily close.
+            missing = [symbol for symbol in symbols if data.get(symbol, {}).get("price") is None]
+            if missing:
+                try:
+                    from stockai.data.sources.yahoo import YahooFinanceSource
+
+                    yahoo_quotes = YahooFinanceSource().get_daily_quotes(missing)
+                    for symbol in missing:
+                        quote = yahoo_quotes.get(symbol)
+                        if quote and quote.get("price") is not None:
+                            data[symbol] = {
+                                **quote,
+                                "volume": None,
+                                "turnover": None,
+                                "source": "Yahoo Finance",
+                            }
+                except Exception as exc:
+                    logger.warning("Yahoo fallback for missing IDX quotes failed: %s", exc)
+            if not data:
+                raise ValueError("IDX returned no stock-summary rows")
         except Exception as e:
-            logger.warning("Sector quotes failed: %s", e)
+            logger.warning("IDX market-wide stock summary failed: %s", e)
             # Serve the last good data rather than nothing.
             return _quotes_cache["data"], _quotes_cache["at"]
         _quotes_cache.update(at=time.time(), data=data)
@@ -226,11 +656,11 @@ def list_sectors(
     """All IDX-listed share issuers grouped by sector, with available prices."""
     from datetime import datetime, timezone
 
-    from stockai.data.listings import ALL_IDX_STOCKS, get_idx30_list, get_jii70_list, get_lq45_list
+    from stockai.data.listings import get_idx30_list, get_jii70_list, get_lq45_list
 
     listed = _listed_companies()
     idx30, lq45, jii70 = set(get_idx30_list()), set(get_lq45_list()), set(get_jii70_list())
-    quotes, fetched_at = _quotes([s["symbol"] for s in ALL_IDX_STOCKS], refresh) if prices else ({}, 0.0)
+    quotes, fetched_at = _quotes([stock["symbol"] for stock in listed], refresh) if prices else ({}, 0.0)
 
     groups: dict[str, list[dict[str, Any]]] = {}
     for stock in listed:
@@ -248,6 +678,8 @@ def list_sectors(
             "change": q.get("change"),
             "change_percent": q.get("change_percent"),
             "volume": q.get("volume"),
+            "turnover": q.get("turnover"),
+            "price_source": q.get("source"),
             "date": q.get("date"),
         })
 

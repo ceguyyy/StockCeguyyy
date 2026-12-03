@@ -23,9 +23,6 @@ logger = logging.getLogger(__name__)
 
 Step = Literal["daily", "weekly", "monthly"]
 STEPS: tuple[Step, ...] = ("daily", "weekly", "monthly")
-MAX_BATCH_RUNS = 120
-MAX_BATCH_AI_RUNS = 20  # each AI run is a model call: keep a batch from taking many minutes
-MAX_FORECAST_HISTORY = 200
 
 
 def _add_months(day: date, months: int) -> date:
@@ -108,13 +105,6 @@ def run_batch(
     symbol = symbol.strip().upper()
     validate_as_of(end)
     days = batch_dates(start, end, step)
-    limit = MAX_BATCH_AI_RUNS if with_ai else MAX_BATCH_RUNS
-    if len(days) > limit:
-        raise BackdateError(
-            f"{len(days)} tanggal terlalu banyak (maks {limit}{' dengan AI' if with_ai else ''}). "
-            "Perkecil rentang atau pakai langkah mingguan/bulanan."
-        )
-
     result = BatchResult(symbol=symbol, requested=len(days))
     existing = existing_as_of_dates(symbol) if skip_existing else set()
     for day in days:
@@ -137,7 +127,7 @@ def run_batch(
     return result
 
 
-def forecast_history(symbol: str, limit: int = MAX_FORECAST_HISTORY) -> list[dict[str, Any]]:
+def forecast_history(symbol: str, limit: int | None = None) -> list[dict[str, Any]]:
     """Saved analyses of a symbol that carry a forecast, newest trading date first.
 
     When the same trading date was analysed more than once with the same horizon,
@@ -150,7 +140,7 @@ def forecast_history(symbol: str, limit: int = MAX_FORECAST_HISTORY) -> list[dic
         return 0 if not verdict else 1 if verdict.get("target") is None else 2
 
     by_key: dict[tuple[str, int], dict[str, Any]] = {}
-    for a in list_analyses(symbol, min(limit, MAX_FORECAST_HISTORY)):  # newest first
+    for a in list_analyses(symbol, limit):  # newest first
         f = a.result.get("forecast")
         if not f or not f.get("points"):
             continue
