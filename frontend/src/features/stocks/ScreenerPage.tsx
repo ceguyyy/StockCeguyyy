@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react"
-import { ArrowDownUp, Search, SlidersHorizontal } from "lucide-react"
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Search, SlidersHorizontal } from "lucide-react"
 import { Link } from "react-router-dom"
 import { useQuery } from "@tanstack/react-query"
 
 import { Delta } from "@/components/common/market"
 import { EmptyState, ErrorState, LoadingRows, PageHeader } from "@/components/common/page"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -48,6 +49,75 @@ const UNIVERSES: { id: Universe; label: string }[] = [
 ]
 const MISSING = "—"
 
+type SortKey = "symbol" | "sector" | "price" | "change" | "turnover" | "rsi" | "ma20"
+type SortDir = "asc" | "desc"
+interface SortState { key: SortKey; dir: SortDir }
+
+const SORT_OPTIONS: { key: SortKey; label: string; defaultDir: SortDir }[] = [
+  { key: "turnover", label: "Nilai transaksi", defaultDir: "desc" },
+  { key: "change", label: "Perubahan harian", defaultDir: "desc" },
+  { key: "rsi", label: "RSI 14", defaultDir: "desc" },
+  { key: "price", label: "Harga", defaultDir: "desc" },
+  { key: "ma20", label: "Jarak ke MA 20", defaultDir: "desc" },
+  { key: "symbol", label: "Kode saham", defaultDir: "asc" },
+  { key: "sector", label: "Sektor", defaultDir: "asc" },
+]
+const DEFAULT_SORT: SortState = { key: "turnover", dir: "desc" }
+const PAGE_SIZES = [10, 25, 50, 100] as const
+const DEFAULT_PAGE_SIZE = 25
+const defaultDir = (key: SortKey) => SORT_OPTIONS.find((option) => option.key === key)?.defaultDir ?? "desc"
+
+function sortValue(stock: ScreenerStock, key: SortKey): number | string | null {
+  switch (key) {
+    case "symbol": return stock.symbol
+    case "sector": return stock.sector
+    case "price": return stock.price
+    case "change": return stock.change_percent
+    case "turnover": return stock.avg_turnover_20d
+    case "rsi": return stock.rsi_14
+    case "ma20": return stock.price == null || !stock.ma20 ? null : (stock.price / stock.ma20 - 1) * 100
+  }
+}
+
+/** Sorted copy; rows without a value always go last, whatever the direction. */
+function sortStocks(stocks: ScreenerStock[], { key, dir }: SortState): ScreenerStock[] {
+  const sign = dir === "asc" ? 1 : -1
+  return [...stocks].sort((a, b) => {
+    const left = sortValue(a, key)
+    const right = sortValue(b, key)
+    if (left == null || right == null) return left == null ? (right == null ? 0 : 1) : -1
+    const order = typeof left === "string" ? left.localeCompare(String(right), "id") : left - Number(right)
+    return order * sign || a.symbol.localeCompare(b.symbol)
+  })
+}
+
+interface SortableHeadProps {
+  label: string
+  sortKey: SortKey
+  sort: SortState
+  onSort: (key: SortKey) => void
+  align?: "left" | "right"
+  className?: string
+}
+
+function SortableHead({ label, sortKey, sort, onSort, align = "left", className = "" }: SortableHeadProps) {
+  const active = sort.key === sortKey
+  const Icon = !active ? ArrowDownUp : sort.dir === "asc" ? ArrowUp : ArrowDown
+  return (
+    <TableHead className={`${align === "right" ? "text-right" : ""} ${className}`} aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className={`group inline-flex items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${align === "right" ? "flex-row-reverse" : ""} ${active ? "text-foreground" : ""}`}
+        title={`Urutkan berdasarkan ${label.replace("*", "")}`}
+      >
+        {label}
+        <Icon className={`size-3.5 shrink-0 ${active ? "" : "opacity-40 group-hover:opacity-80"}`} />
+      </button>
+    </TableHead>
+  )
+}
+
 export function ScreenerPage() {
   const [universe, setUniverse] = useState<Universe>("ALL")
   const [query, setQuery] = useState("")
@@ -58,7 +128,9 @@ export function ScreenerPage() {
   const [change, setChange] = useState("ALL")
   const [rsi, setRsi] = useState("ALL")
   const [movingAverage, setMovingAverage] = useState("ALL")
-  const [sortBy, setSortBy] = useState("turnover")
+  const [sort, setSort] = useState<SortState>(DEFAULT_SORT)
+  const toggleSort = (key: SortKey) =>
+    setSort((current) => current.key === key ? { key, dir: current.dir === "asc" ? "desc" : "asc" } : { key, dir: defaultDir(key) })
 
   const { data, error, isLoading, dataUpdatedAt, isFetching } = useQuery({
     queryKey: ["screener", universe],
@@ -85,9 +157,17 @@ export function ScreenerPage() {
       if (movingAverage.startsWith("BELOW") && (stock.price == null || stock[movingAverage.slice(5).toLowerCase() as "ma20" | "ma50" | "ma200"] == null || stock.price! >= stock[movingAverage.slice(5).toLowerCase() as "ma20" | "ma50" | "ma200"]!)) return false
       return true
     })
-    const getSortValue = (stock: ScreenerStock) => sortBy === "change" ? stock.change_percent : sortBy === "rsi" ? stock.rsi_14 : stock.avg_turnover_20d
-    return filtered.sort((a, b) => (getSortValue(b) ?? -Infinity) - (getSortValue(a) ?? -Infinity))
-  }, [data, query, selectedSymbols, sector, liquidity, change, rsi, movingAverage, sortBy])
+    return sortStocks(filtered, sort)
+  }, [data, query, selectedSymbols, sector, liquidity, change, rsi, movingAverage, sort])
+
+  // Any change to the list (universe, filters, sort, page size) goes back to page 1.
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE)
+  const listKey = JSON.stringify([universe, query, [...selectedSymbols], sector, liquidity, change, rsi, movingAverage, sort, pageSize])
+  const [pageState, setPageState] = useState({ key: listKey, page: 1 })
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize))
+  const page = pageState.key === listKey ? Math.min(pageState.page, pageCount) : 1
+  const setPage = (next: number) => setPageState({ key: listKey, page: Math.max(1, Math.min(next, pageCount)) })
+  const pagedRows = rows.slice((page - 1) * pageSize, page * pageSize)
 
   const setUniverseAndReset = (value: string) => {
     setUniverse(value as Universe)
@@ -152,7 +232,10 @@ export function ScreenerPage() {
             <Select value={movingAverage} onValueChange={setMovingAverage}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">Semua posisi</SelectItem>{([20, 50, 200] as const).flatMap((period) => [<SelectItem key={`ABOVE${period}`} value={`ABOVEMA${period}`}>Harga di atas MA {period}</SelectItem>, <SelectItem key={`BELOW${period}`} value={`BELOWMA${period}`}>Harga di bawah MA {period}</SelectItem>])}</SelectContent></Select>
           </label>
           <label className="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground">Urutkan
-            <Select value={sortBy} onValueChange={setSortBy}><SelectTrigger className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="turnover">Nilai transaksi terbesar</SelectItem><SelectItem value="change">Perubahan harian</SelectItem><SelectItem value="rsi">RSI tertinggi</SelectItem></SelectContent></Select>
+            <span className="flex gap-2">
+              <Select value={sort.key} onValueChange={(value) => setSort({ key: value as SortKey, dir: defaultDir(value as SortKey) })}><SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger><SelectContent>{SORT_OPTIONS.map((option) => <SelectItem key={option.key} value={option.key}>{option.label}</SelectItem>)}</SelectContent></Select>
+              <Button type="button" variant="outline" size="icon" className="shrink-0" onClick={() => setSort((current) => ({ ...current, dir: current.dir === "asc" ? "desc" : "asc" }))} aria-label={sort.dir === "asc" ? "Urutan naik, klik untuk urutan turun" : "Urutan turun, klik untuk urutan naik"} title={sort.dir === "asc" ? "Kecil ke besar" : "Besar ke kecil"}>{sort.dir === "asc" ? <ArrowUp /> : <ArrowDown />}</Button>
+            </span>
           </label>
           <label className="grid min-w-0 gap-1.5 text-xs font-medium text-muted-foreground">Cari saham
             <span className="relative"><Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2" /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Kode atau nama emiten" className="pl-8" /></span>
@@ -165,19 +248,27 @@ export function ScreenerPage() {
           {error ? <div className="p-4"><ErrorState error={error} /></div> : isLoading ? <div className="p-4"><LoadingRows rows={8} /></div> : rows.length === 0 ? <EmptyState><span className="font-medium text-foreground">Tidak ada saham yang cocok</span>Ubah atau hapus beberapa filter untuk melihat hasil.</EmptyState> : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 text-sm">
-                <span><b className="num">{rows.length}</b> saham cocok dari {data?.count ?? 0}</span>
+                <span><b className="num">{rows.length}</b> saham cocok dari {data?.count ?? 0} · menampilkan <span className="num">{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, rows.length)}</span></span>
                 <span className="inline-flex items-center gap-2 text-xs text-muted-foreground"><span className={`size-2 rounded-full ${isFetching ? "animate-pulse bg-hold" : "bg-gain"}`} />{isFetching ? "Memperbarui data…" : "Data tersedia"}</span>
               </div>
               <div className="grid gap-2 p-3 md:hidden">
-                {rows.map((stock) => <Link key={stock.symbol} to={`/analyze/${stock.symbol}`} className="rounded-lg border p-3 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                {pagedRows.map((stock) => <Link key={stock.symbol} to={`/analyze/${stock.symbol}`} className="rounded-lg border p-3 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="font-semibold">{stock.symbol}</p><p className="truncate text-xs text-muted-foreground">{stock.name}</p></div><div className="shrink-0 text-right"><p className="num text-sm font-medium">{stock.price == null ? MISSING : num(stock.price)}</p><Delta value={stock.change_percent} /></div></div>
                   <div className="mt-3 grid grid-cols-2 gap-2 border-t pt-2 text-xs"><div><p className="text-muted-foreground">Nilai transaksi/hari</p><p className="num mt-0.5">{stock.avg_turnover_20d == null ? MISSING : `Rp ${compact(stock.avg_turnover_20d)}`}</p></div><div><p className="text-muted-foreground">RSI 14 · vs MA20/50</p><p className="num mt-0.5">{stock.rsi_14 == null ? MISSING : num(stock.rsi_14, 1)} · {stock.price == null || stock.ma20 == null || stock.ma50 == null ? MISSING : `${stock.price >= stock.ma20 ? "atas" : "bawah"}/${stock.price >= stock.ma50 ? "atas" : "bawah"}`}</p></div></div>
                 </Link>)}
               </div>
               <div className="hidden overflow-x-auto md:block">
                 <Table>
-                  <TableHeader><TableRow><TableHead className="pl-4">Saham</TableHead><TableHead>Sektor</TableHead><TableHead className="text-right">Harga</TableHead><TableHead className="text-right">Perubahan</TableHead><TableHead className="text-right">Nilai transaksi/hari*</TableHead><TableHead className="text-right">RSI 14</TableHead><TableHead className="pr-4 text-right">Vs MA 20 / 50</TableHead></TableRow></TableHeader>
-                  <TableBody>{rows.map((stock) => {
+                  <TableHeader><TableRow>
+                    <SortableHead label="Saham" sortKey="symbol" sort={sort} onSort={toggleSort} className="pl-4" />
+                    <SortableHead label="Sektor" sortKey="sector" sort={sort} onSort={toggleSort} />
+                    <SortableHead label="Harga" sortKey="price" sort={sort} onSort={toggleSort} align="right" />
+                    <SortableHead label="Perubahan" sortKey="change" sort={sort} onSort={toggleSort} align="right" />
+                    <SortableHead label="Nilai transaksi/hari*" sortKey="turnover" sort={sort} onSort={toggleSort} align="right" />
+                    <SortableHead label="RSI 14" sortKey="rsi" sort={sort} onSort={toggleSort} align="right" />
+                    <SortableHead label="Vs MA 20 / 50" sortKey="ma20" sort={sort} onSort={toggleSort} align="right" className="pr-4" />
+                  </TableRow></TableHeader>
+                  <TableBody>{pagedRows.map((stock) => {
                     const maStatus = stock.price == null || stock.ma20 == null || stock.ma50 == null ? null : `${stock.price >= stock.ma20 ? "Di atas" : "Di bawah"} / ${stock.price >= stock.ma50 ? "di atas" : "di bawah"}`
                     return <TableRow key={stock.symbol}>
                       <TableCell className="pl-4"><Link to={`/analyze/${stock.symbol}`} className="font-medium hover:underline">{stock.symbol}</Link><div className="max-w-52 truncate text-xs text-muted-foreground">{stock.name}</div></TableCell>
@@ -191,10 +282,30 @@ export function ScreenerPage() {
                   })}</TableBody>
                 </Table>
               </div>
+              <div className="flex flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <span>Tampilkan</span>
+                  <Select value={String(pageSize)} onValueChange={(value) => setPageSize(Number(value))}>
+                    <SelectTrigger className="w-20" aria-label="Jumlah saham per halaman"><SelectValue /></SelectTrigger>
+                    <SelectContent>{PAGE_SIZES.map((size) => <SelectItem key={size} value={String(size)}>{size}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <span>per halaman</span>
+                </div>
+                <div className="flex items-center justify-between gap-3 sm:justify-end">
+                  <span className="text-sm text-muted-foreground">Halaman <span className="num">{page}</span> dari <span className="num">{pageCount}</span></span>
+                  <div className="flex gap-1">
+                    <Button type="button" variant="outline" size="icon" aria-label="Halaman pertama" disabled={page <= 1} onClick={() => setPage(1)}><ChevronsLeft /></Button>
+                    <Button type="button" variant="outline" size="icon" aria-label="Halaman sebelumnya" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft /></Button>
+                    <Button type="button" variant="outline" size="icon" aria-label="Halaman berikutnya" disabled={page >= pageCount} onClick={() => setPage(page + 1)}><ChevronRight /></Button>
+                    <Button type="button" variant="outline" size="icon" aria-label="Halaman terakhir" disabled={page >= pageCount} onClick={() => setPage(pageCount)}><ChevronsRight /></Button>
+                  </div>
+                </div>
+              </div>
               <div className="space-y-1 border-t px-4 py-3 text-xs text-muted-foreground">
                 <p>* Rata-rata nilai transaksi 20 hari bursa, dihitung dari harga × volume.</p>
                 <p>Sumber: {data?.source ?? "Yahoo Finance"} · harga terakhir {data?.price_date ?? "belum tersedia"}{data?.updated_at && ` · data screener diperbarui ${dateTimeLabel(data.updated_at)}`}{dataUpdatedAt ? ` · diterima ${dateTimeLabel(new Date(dataUpdatedAt).toISOString())}` : ""}.</p>
                 {missingTechnicalCount > 0 && <p>{missingTechnicalCount} baris belum memiliki histori cukup untuk semua indikator.</p>}
+                <p>Klik judul kolom untuk mengurutkan, klik lagi untuk membalik arah. Kolom Vs MA diurutkan menurut jarak harga ke MA 20 (%). Baris tanpa nilai selalu di bawah.</p>
                 <p>RSI dan posisi MA adalah ringkasan data historis, bukan instruksi transaksi.</p>
               </div>
             </>
