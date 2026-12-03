@@ -244,6 +244,38 @@ async def _cached_ihsg_market_news(days: int) -> dict:
     }
 
 
+@api_router.get("/market/crypto/news")
+async def get_crypto_news(
+    days: int = Query(7, ge=1, le=30, description="Days of crypto news"),
+    refresh: bool = Query(False, description="Ignore cached crypto news"),
+) -> dict:
+    """Latest crypto news from Cryptowave, kept apart from IDX market sentiment."""
+    if refresh:
+        from stockai.data.cache import get_cache
+
+        cache = get_cache()
+        cache.delete(cache._make_key("crypto_news", days))
+    return await _cached_crypto_news(days)
+
+
+@async_cached("crypto_news", ttl=600)
+async def _cached_crypto_news(days: int) -> dict:
+    import asyncio
+    from datetime import timedelta, timezone
+
+    from stockai.core.sentiment.cryptowave import fetch_cryptowave_news
+
+    articles = await asyncio.to_thread(fetch_cryptowave_news)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    recent = [a for a in articles if a.published_at is None or a.published_at >= cutoff]
+    return {
+        "article_count": len(recent),
+        "articles": [article.to_dict() for article in recent],
+        "source": "Cryptowave (cryptowave.co.id) · berita kripto, terpisah dari sentimen saham IDX",
+        "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+
+
 @async_cached(SENTIMENT_CACHE_PREFIX)
 async def _cached_sentiment(symbol: str, days: int) -> dict:
     """Fetch news and score sentiment. Called positionally so the cache key is (symbol, days)."""
