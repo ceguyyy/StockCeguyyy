@@ -37,6 +37,7 @@ def create_app() -> FastAPI:
     from stockai.web.calendar_routes import calendar_api_router
     from stockai.web.dividend_routes import dividend_api_router
     from stockai.web.forecast_routes import forecast_api_router
+    from stockai.web.ihsg_routes import ihsg_api_router
     from stockai.web.financial_routes import financial_api_router
     from stockai.web.judgment_routes import judgment_api_router
     from stockai.web.llm_routes import llm_api_router
@@ -50,6 +51,7 @@ def create_app() -> FastAPI:
     app.include_router(llm_api_router, prefix="/api")
     app.include_router(backdate_api_router, prefix="/api")
     app.include_router(forecast_api_router, prefix="/api")
+    app.include_router(ihsg_api_router, prefix="/api")
     app.include_router(portfolio_api_router, prefix="/api")
     app.include_router(sector_api_router, prefix="/api")
     app.include_router(ownership_api_router, prefix="/api")

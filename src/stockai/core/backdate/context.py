@@ -179,6 +179,11 @@ def recent_news(symbol: str, trading_date: str, today: date | None = None) -> di
     except Exception as e:
         logger.warning("News for AI judgment failed (%s): %s", symbol, e)
         return None
+    return news_context(data)
+
+
+def news_context(data: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Aggregated sentiment (SentimentAnalyzer.to_dict) in the compact form the AI prompt reads."""
     if not data or not data.get("article_count"):
         return None
     return {

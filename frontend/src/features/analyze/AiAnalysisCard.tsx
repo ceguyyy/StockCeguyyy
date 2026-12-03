@@ -31,6 +31,7 @@ function aiInputs(item: SavedBackdate): string[] {
     ...(inputs.forecast_days ? [`prediksi ${inputs.forecast_days} hari`] : []),
     ...(inputs.track_record ? [`rekam jejak ${inputs.track_record} analisa backdate`] : []),
     ...(inputs.news ? [`${inputs.news} berita`] : []),
+    ...(inputs.breadth ? ["breadth pasar"] : []),
   ]
 }
 
@@ -42,9 +43,18 @@ interface AiAnalysisCardProps {
   symbol: string
   /** How many trading days the forecast the AI reads should reach (same as the chart). */
   forecastDays: number
+  /** Runs the AI analysis; default is the stock backdate engine with today's date. */
+  runAnalysis?: (forecastDays: number) => Promise<SavedBackdate>
+  /** Card description before the first analysis. */
+  intro?: string
+  /** Card classes; default keeps the stock page's top margin. */
+  className?: string
 }
 
-export function AiAnalysisCard({ symbol, forecastDays }: AiAnalysisCardProps) {
+const runStockAnalysis = (symbol: string, forecastDays: number) =>
+  api.post<SavedBackdate>("/api/backdate", { symbol, date: todayIso(), ai: true, forecast_days: forecastDays })
+
+export function AiAnalysisCard({ symbol, forecastDays, runAnalysis, intro, className = "mt-4" }: AiAnalysisCardProps) {
   const queryClient = useQueryClient()
   const llm = useQuery({ queryKey: LLM_CONFIG_KEY, queryFn: () => api.get<LLMConfig>("/api/llm/config") })
   const latest = useQuery({
@@ -53,7 +63,7 @@ export function AiAnalysisCard({ symbol, forecastDays }: AiAnalysisCardProps) {
     select: (rows) => rows[0] ?? null,
   })
   const run = useMutation({
-    mutationFn: () => api.post<SavedBackdate>("/api/backdate", { symbol, date: todayIso(), ai: true, forecast_days: forecastDays }),
+    mutationFn: () => (runAnalysis ? runAnalysis(forecastDays) : runStockAnalysis(symbol, forecastDays)),
     onSuccess: (saved) => {
       queryClient.setQueryData(latestKey(symbol), [saved])
       queryClient.setQueryData(["backdate", saved.id], saved)
@@ -72,7 +82,7 @@ export function AiAnalysisCard({ symbol, forecastDays }: AiAnalysisCardProps) {
   const label = run.isPending ? "AI sedang membaca…" : item?.ai_summary ? "Perbarui pendapat AI" : "Minta pendapat AI"
 
   return (
-    <Card className="mt-4">
+    <Card className={className}>
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><Bot className="size-4" /> Pendapat AI</CardTitle>
         <CardDescription>
@@ -83,7 +93,7 @@ export function AiAnalysisCard({ symbol, forecastDays }: AiAnalysisCardProps) {
               {!isToday && " · sudah lewat, sebaiknya diperbarui"}
             </>
           ) : (
-            `AI membaca teknikal, prediksi ${forecastDays} hari bursa, rekam jejak backdate, dan berita terbaru, lalu memberi pendapatnya sendiri: sinyal, arah, dan target harga.`
+            intro ?? `AI membaca teknikal, prediksi ${forecastDays} hari bursa, rekam jejak backdate, dan berita terbaru, lalu memberi pendapatnya sendiri: sinyal, arah, dan target harga.`
           )}
         </CardDescription>
         <CardAction className="flex items-center gap-2">

@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 sector_api_router = APIRouter(tags=["sectors"])
 
 QUOTES_TTL_SECONDS = 5 * 60
+# How far back to look for the latest IDX trading day (covers long holidays).
+IDX_SUMMARY_LOOKBACK_DAYS = 10
 
 # IDX-IC sector names (English, as in the listing) -> Indonesian labels used by IDX.
 SECTOR_LABELS = {
@@ -523,7 +525,7 @@ def stock_screener(
 
 def _quotes(symbols: list[str], refresh: bool) -> tuple[dict[str, dict[str, Any]], float]:
     """Fetch the market-wide IDX daily summary once and cache quotes by symbol."""
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
     with _quotes_lock:
@@ -533,22 +535,33 @@ def _quotes(symbols: list[str], refresh: bool) -> tuple[dict[str, dict[str, Any]
         try:
             from stockai.data.usage import get_usage_tracker
 
-            with get_usage_tracker().track("idx"):
-                response = httpx.get(
-                    IDX_STOCK_SUMMARY_URL,
-                    params={
-                        "start": 0,
-                        "length": 2000,
-                        "date": datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%Y%m%d"),
-                        "board": "RG",
-                        "lang": "id-id",
-                        "language": "id-id",
-                    },
-                    headers={"Referer": IDX_STOCK_SUMMARY_PAGE, "Accept": "application/json", "User-Agent": "StockAI/1.0"},
-                    timeout=25,
-                )
-                response.raise_for_status()
-                rows = _idx_rows(response.json())
+            # Before the session opens (or on weekends/holidays) IDX returns no
+            # rows for today, so walk back to the latest trading day with data.
+            # Without this, every symbol would fall through to Yahoo at once.
+            today = datetime.now(ZoneInfo("Asia/Jakarta")).date()
+            rows = []
+            for days_back in range(IDX_SUMMARY_LOOKBACK_DAYS + 1):
+                day = today - timedelta(days=days_back)
+                if day.weekday() >= 5:
+                    continue
+                with get_usage_tracker().track("idx"):
+                    response = httpx.get(
+                        IDX_STOCK_SUMMARY_URL,
+                        params={
+                            "start": 0,
+                            "length": 2000,
+                            "date": day.strftime("%Y%m%d"),
+                            "board": "RG",
+                            "lang": "id-id",
+                            "language": "id-id",
+                        },
+                        headers={"Referer": IDX_STOCK_SUMMARY_PAGE, "Accept": "application/json", "User-Agent": "StockAI/1.0"},
+                        timeout=25,
+                    )
+                    response.raise_for_status()
+                    rows = _idx_rows(response.json())
+                if rows:
+                    break
 
             wanted = set(symbols)
             data: dict[str, dict[str, Any]] = {}
@@ -707,4 +720,43 @@ def list_sectors(
             datetime.fromtimestamp(fetched_at, tz=timezone.utc).isoformat() if fetched_at else None
         ),
         "sectors": sectors,
+    }
+
+
+BREADTH_TOP_SECTORS = 3
+# Ignore tiny "sectors" (bad listing rows) when ranking the strongest and weakest.
+BREADTH_MIN_SECTOR_STOCKS = 5
+
+
+def market_breadth() -> dict[str, Any] | None:
+    """Advancers vs decliners, traded value and the strongest/weakest sectors, for the IHSG AI.
+
+    Uses the same cached IDX summary as the sector pages; None when prices are unavailable.
+    """
+    try:
+        data = list_sectors(prices=True, refresh=False)
+    except Exception as e:
+        logger.warning("Market breadth for IHSG failed: %s", e)
+        return None
+    stocks = [s for group in data["sectors"] for s in group["stocks"] if s["change_percent"] is not None]
+    if not stocks:
+        return None
+    ranked = [
+        s for s in data["sectors"]
+        if s["avg_change_percent"] is not None and s["count"] >= BREADTH_MIN_SECTOR_STOCKS
+    ]
+
+    def sector_row(s: dict[str, Any]) -> dict[str, Any]:
+        return {"sektor": s["label"], "rata2_perubahan_pct": s["avg_change_percent"], "naik": s["up"], "turun": s["down"]}
+
+    turnover = sum(s["turnover"] or 0 for s in stocks)
+    dates = [g["price_date"] for g in data["sectors"] if g["price_date"]]
+    return {
+        "tanggal": max(dates) if dates else None,
+        "saham_naik": sum(1 for s in stocks if s["change_percent"] > 0),
+        "saham_turun": sum(1 for s in stocks if s["change_percent"] < 0),
+        "saham_tetap": sum(1 for s in stocks if s["change_percent"] == 0),
+        "nilai_transaksi_miliar_rp": round(turnover / 1e9, 1) if turnover else None,
+        "sektor_terkuat": [sector_row(s) for s in ranked[:BREADTH_TOP_SECTORS]],
+        "sektor_terlemah": [sector_row(s) for s in ranked[-BREADTH_TOP_SECTORS:][::-1]],
     }

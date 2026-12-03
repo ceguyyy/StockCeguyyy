@@ -10,7 +10,7 @@ from datetime import date
 
 from fastapi import APIRouter, HTTPException, Query
 
-from stockai.core.backdate.analysis import BackdateError, analyze_prices, load_ihsg_prices, load_prices
+from stockai.core.backdate.analysis import BackdateError, BackdateResult, analyze_prices, load_ihsg_prices, load_prices
 from stockai.core.forecast import DEFAULT_HORIZON, MAX_HORIZON, ForecastError, forecast_prices
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,11 @@ def stock_outlook(
     except (BackdateError, ForecastError) as e:
         raise HTTPException(status_code=422, detail=str(e))
 
+    return outlook_payload(symbol, analysis, forecast.to_dict())
+
+
+def outlook_payload(symbol: str, analysis: BackdateResult, forecast: dict | None) -> dict:
+    """Response shape shared by stock and IHSG outlooks (the frontend's OutlookResponse)."""
     return {
         "symbol": symbol,
         "signal": {
@@ -59,5 +64,5 @@ def stock_outlook(
             "rsi_14": analysis.snapshot.rsi_14,
         },
         "profile": analysis.profile,
-        "forecast": forecast.to_dict(),
+        "forecast": forecast,
     }

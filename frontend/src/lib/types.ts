@@ -332,7 +332,7 @@ export interface SavedBackdate {
   return_to_latest_pct?: number | null
   ai_verdict?: AiVerdict | null
   /** What the AI got besides the technicals (history items only). */
-  ai_inputs?: { forecast_days: number | null; track_record: number; news: number } | null
+  ai_inputs?: { forecast_days: number | null; track_record: number; news: number; breadth?: boolean } | null
 }
 
 export interface StoredPrices {
