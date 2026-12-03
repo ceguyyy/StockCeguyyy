@@ -1,37 +1,28 @@
 import { useQuery } from "@tanstack/react-query"
-import { ExternalLink, Search } from "lucide-react"
+import { Search } from "lucide-react"
 import { useState } from "react"
 import { useSearchParams } from "react-router-dom"
 
 import { EmptyState, ErrorState, LoadingRows, PageHeader, Stat } from "@/components/common/page"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { api, qs } from "@/lib/api"
-import { dateLabel, num } from "@/lib/format"
+import { num } from "@/lib/format"
 import type { SentimentArticle, SentimentResponse } from "@/lib/types"
+
+import { ArticleGrid, NewsPortalsCard } from "./NewsCards"
+
+interface MarketNewsResponse {
+  article_count: number
+  articles: SentimentArticle[]
+  source: string
+  updated_at: string
+}
 
 const DAY_OPTIONS = ["3", "7", "14", "30"]
 const SYMBOL_RE = /^[A-Z0-9]{2,10}$/
-
-function safeUrl(url: string | undefined): string | undefined {
-  if (!url) return undefined
-  try {
-    const parsed = new URL(url)
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? url : undefined
-  } catch {
-    return undefined
-  }
-}
-
-const LABEL_STYLE: Record<string, string> = {
-  bullish: "text-gain ring-gain/30 bg-gain/10",
-  positive: "text-gain ring-gain/30 bg-gain/10",
-  bearish: "text-loss ring-loss/30 bg-loss/10",
-  negative: "text-loss ring-loss/30 bg-loss/10",
-}
 
 function Distribution({ data }: { data: SentimentResponse }) {
   const parts = [
@@ -59,35 +50,6 @@ function Distribution({ data }: { data: SentimentResponse }) {
   )
 }
 
-function ArticleItem({ article }: { article: SentimentArticle }) {
-  const href = safeUrl(article.url)
-  const label = article.sentiment?.label?.toLowerCase() ?? ""
-  return (
-    <li className="py-3">
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
-          {href ? (
-            <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium hover:underline">
-              {article.title} <ExternalLink className="inline size-3 opacity-60" aria-hidden />
-            </a>
-          ) : (
-            <span className="font-medium">{article.title}</span>
-          )}
-          <div className="mt-0.5 text-xs text-muted-foreground">
-            {article.source ?? "–"} · {dateLabel(article.published_at)}
-          </div>
-          {article.content && <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{article.content}</p>}
-        </div>
-        {article.sentiment && (
-          <Badge variant="outline" className={`shrink-0 capitalize ring-1 ${LABEL_STYLE[label] ?? ""}`}>
-            {article.sentiment.label} {num(article.sentiment.sentiment_score, 2)}
-          </Badge>
-        )}
-      </div>
-    </li>
-  )
-}
-
 export function SentimentPage() {
   const [params, setParams] = useSearchParams()
   const symbol = (params.get("symbol") ?? "").toUpperCase()
@@ -98,6 +60,17 @@ export function SentimentPage() {
     queryKey: ["sentiment", symbol, Number(days)],
     queryFn: () => api.get<SentimentResponse>(`/api/sentiment/${symbol}${qs({ days })}`),
     enabled: SYMBOL_RE.test(symbol),
+    staleTime: 10 * 60_000,
+  })
+  const marketNews = useQuery({
+    queryKey: ["ihsg-market-news", Number(days)],
+    queryFn: () => api.get<MarketNewsResponse>(`/api/market/ihsg/news${qs({ days })}`),
+    enabled: !symbol,
+    staleTime: 10 * 60_000,
+  })
+  const cryptoNews = useQuery({
+    queryKey: ["crypto-news", Number(days)],
+    queryFn: () => api.get<MarketNewsResponse>(`/api/market/crypto/news${qs({ days })}`),
     staleTime: 10 * 60_000,
   })
 
@@ -142,8 +115,23 @@ export function SentimentPage() {
         </Button>
       </form>
 
+      <NewsPortalsCard />
+
       {!symbol ? (
-        <Card><EmptyState>Masukkan kode saham untuk melihat sentimennya.</EmptyState></Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Berita pasar terbaru</CardTitle>
+            <CardDescription>Berita pasar Indonesia {days} hari terakhir · masukkan kode saham di atas untuk sentimen per emiten</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {marketNews.error ? <ErrorState error={marketNews.error} title="Berita pasar belum dapat dimuat" /> : marketNews.isLoading ? <LoadingRows rows={4} /> : marketNews.data?.articles.length ? (
+              <>
+                <ArticleGrid articles={marketNews.data.articles} />
+                <p className="mt-3 text-xs text-muted-foreground">{marketNews.data.source}</p>
+              </>
+            ) : <EmptyState>Belum ada berita pasar dalam {days} hari terakhir.</EmptyState>}
+          </CardContent>
+        </Card>
       ) : error ? (
         <ErrorState error={error} />
       ) : !data ? (
@@ -175,9 +163,7 @@ export function SentimentPage() {
             </CardHeader>
             <CardContent>
               {data.articles?.length ? (
-                <ul className="divide-y">
-                  {data.articles.map((a, i) => <ArticleItem key={`${a.url ?? a.title}-${i}`} article={a} />)}
-                </ul>
+                <ArticleGrid articles={data.articles} />
               ) : (
                 <EmptyState>Daftar artikel tidak tersedia (hasil dari cache).</EmptyState>
               )}
@@ -185,6 +171,18 @@ export function SentimentPage() {
           </Card>
         </>
       )}
+
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>Berita kripto</CardTitle>
+          <CardDescription>Dari Cryptowave · {days} hari terakhir · terpisah dari sentimen saham dan IHSG</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {cryptoNews.error ? <ErrorState error={cryptoNews.error} title="Berita kripto belum dapat dimuat" /> : cryptoNews.isLoading ? <LoadingRows rows={3} /> : cryptoNews.data?.articles.length ? (
+            <ArticleGrid articles={cryptoNews.data.articles} />
+          ) : <EmptyState>Belum ada berita kripto dalam {days} hari terakhir.</EmptyState>}
+        </CardContent>
+      </Card>
     </>
   )
 }
