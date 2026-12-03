@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 _ihsg_history_lock = threading.Lock()
 _ihsg_history_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
+# Symbol under which IHSG (^JKSE) analyses are saved; not a listed stock code.
+IHSG_SYMBOL = "IHSG"
+
 # Calendar days of history loaded before the analysis date: enough for a
 # 200-day SMA and 1-year returns (252 trading days) plus holidays.
 HISTORY_CALENDAR_DAYS = 420
@@ -96,6 +99,7 @@ class BackdateResult:
     track_record: dict[str, Any] | None = None  # earlier analyses of this stock, scored up to this date
     news: dict[str, Any] | None = None  # news sentiment, only for analyses of about today
     ai_verdict: dict[str, Any] | None = None  # the AI's own call: sinyal, keyakinan, arah, jangka
+    market: dict[str, Any] | None = None  # IHSG only: market breadth and sector moves of the day
 
     def to_dict(self) -> dict:
         return asdict(self)

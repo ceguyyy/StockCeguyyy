@@ -1,18 +1,21 @@
-import { useMemo } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useMemo, useState } from "react"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { ExternalLink, Newspaper } from "lucide-react"
 import { Bar, BarChart, CartesianGrid, ComposedChart, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts"
 
 import { Delta } from "@/components/common/market"
 import { ErrorState, LoadingRows, PageHeader, Stat } from "@/components/common/page"
+import { DEFAULT_FORECAST_DAYS } from "@/components/common/forecast-horizon"
 import { PriceChart, projectMovingAverages } from "@/components/common/price-chart"
+import { AiAnalysisCard } from "@/features/analyze/AiAnalysisCard"
+import { ForecastCard, SignalCard } from "@/features/analyze/OutlookCards"
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { api } from "@/lib/api"
 import { compact, dateLabel, num } from "@/lib/format"
-import type { IndexSnapshot, SentimentArticle } from "@/lib/types"
+import type { IndexSnapshot, OutlookResponse, SavedBackdate, SentimentArticle } from "@/lib/types"
 import { Link } from "react-router-dom"
 
 interface IhsgNewsResponse {
@@ -24,6 +27,12 @@ interface IhsgNewsResponse {
   updated_at: string
   message?: string
 }
+
+/** IHSG is in index points, not rupiah. */
+const points = (value: number | null | undefined) => (value == null ? "–" : num(value, 2))
+const runIhsgAi = (forecastDays: number) => api.post<SavedBackdate>("/api/market/ihsg/ai", { forecast_days: forecastDays })
+const IHSG_AI_INTRO =
+  "AI membaca teknikal IHSG, prediksi statistik, rekam jejak analisa IHSG sebelumnya, breadth pasar (saham naik/turun dan sektor), dan berita pasar, lalu memberi pendapatnya sendiri: sinyal, arah, dan target level IHSG."
 
 type IhsgTechnicalBar = IndexSnapshot["history"][number] & {
   ma20: number | null; ma50: number | null; ma200: number | null
@@ -124,6 +133,13 @@ function IhsgTechnicalIndicators({ data }: { data: IhsgTechnicalBar[] }) {
 }
 
 export function IhsgPage() {
+  const [forecastDays, setForecastDays] = useState(DEFAULT_FORECAST_DAYS)
+  const outlook = useQuery({
+    queryKey: ["ihsg-outlook", forecastDays],
+    queryFn: () => api.get<OutlookResponse>(`/api/market/ihsg/outlook?days=${forecastDays}`),
+    staleTime: 5 * 60_000,
+    placeholderData: keepPreviousData,
+  })
   const { data, error, isLoading } = useQuery({
     queryKey: ["market", "ihsg"],
     queryFn: () => api.get<IndexSnapshot>("/api/market/ihsg"),
@@ -168,12 +184,27 @@ export function IhsgPage() {
             </CardHeader>
             <CardContent>
               {technicalBars.length > 1 ? (
-                <PriceChart data={projectMovingAverages(technicalBars.map(({ date, close, ma20, ma50, ma200 }) => ({ date, close, ma20, ma50, ma200 })))} events={newsEvents} defaultTimeframe="1y" height={420} />
+                <PriceChart data={projectMovingAverages(technicalBars.map(({ date, close, ma20, ma50, ma200 }) => ({ date, close, ma20, ma50, ma200 })))} forecast={outlook.data?.forecast.points} events={newsEvents} defaultTimeframe="1y" height={420} />
               ) : (
                 <p className="py-12 text-center text-sm text-muted-foreground">Riwayat IHSG belum cukup untuk menampilkan grafik.</p>
               )}
             </CardContent>
           </Card>
+
+          <div className="mt-4 grid gap-4 lg:grid-cols-[20rem_1fr]">
+            <SignalCard outlook={outlook.data} formatValue={points} />
+            <AiAnalysisCard symbol="IHSG" forecastDays={forecastDays} runAnalysis={runIhsgAi} intro={IHSG_AI_INTRO} className="min-w-0" />
+          </div>
+
+          <ForecastCard
+            outlook={outlook.data}
+            error={outlook.error}
+            days={forecastDays}
+            onDaysChange={setForecastDays}
+            isUpdating={outlook.isPlaceholderData}
+            formatValue={points}
+            subject="level IHSG"
+          />
 
           <Card className="mt-4" id="berita-ihsg">
             <CardHeader><CardTitle className="flex items-center gap-2"><Newspaper className="size-4" />Berita pasar terkait IHSG</CardTitle><CardDescription>Berita pasar Indonesia dalam 14 hari terakhir · klik untuk membuka sumber.</CardDescription></CardHeader>

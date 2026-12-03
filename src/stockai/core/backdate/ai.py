@@ -20,11 +20,13 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from stockai.core.backdate.analysis import BackdateResult
+from stockai.core.backdate.analysis import IHSG_SYMBOL, BackdateResult
 
 logger = logging.getLogger(__name__)
 
-MAX_SUMMARY_TOKENS = 1400  # room for track record, news and the verdict line
+# Room for the commentary and verdict line, plus hidden reasoning tokens that
+# reasoning models (e.g. gpt-oss) count against the same limit.
+MAX_SUMMARY_TOKENS = 4000
 MAX_WORDS = 320
 DEFAULT_VERDICT_DAYS = 5  # horizon of the AI's call when there is no forecast
 # A target outside this multiple of the as-of close is treated as a typo (e.g. a missing digit).
@@ -38,6 +40,19 @@ SYSTEM_PROMPT = (
     "Rekam jejak berisi hasil analisa-analisa sebelumnya untuk saham ini: pakai untuk menilai sumber mana yang bisa dipercaya. "
     "Ini bukan saran investasi."
 )
+
+SYSTEM_PROMPT_IHSG = (
+    "Kamu analis pasar saham Indonesia. Kamu menganalisa IHSG (Indeks Harga Saham Gabungan), bukan satu saham. "
+    "Tulis dalam Bahasa Indonesia, ringkas dan jelas. Nilai IHSG dalam poin indeks, bukan rupiah. "
+    "Anggap hari ini adalah tanggal analisa; jangan mengandalkan kejadian setelah tanggal itu. "
+    "Gunakan hanya angka, breadth pasar, dan berita yang diberikan; jangan mengarang data makro, aliran dana asing, atau berita lain. "
+    "Rekam jejak berisi hasil analisa IHSG sebelumnya: pakai untuk menilai sumber mana yang bisa dipercaya. "
+    "Ini bukan saran investasi."
+)
+
+
+def is_index(result: BackdateResult) -> bool:
+    return result.symbol == IHSG_SYMBOL
 
 
 @dataclass(frozen=True)
@@ -106,8 +121,9 @@ def forecast_context(result: BackdateResult) -> dict | None:
 
 def build_prompt(result: BackdateResult) -> str:
     """Prompt with only as-of data (no outcomes)."""
+    index = is_index(result)
     known_then = {
-        "saham": result.symbol,
+        ("indeks" if index else "saham"): result.symbol,
         "tanggal_analisa": result.trading_date,
         "indikator": result.snapshot.to_dict(),
         "skor_0_100": {
@@ -132,6 +148,8 @@ def build_prompt(result: BackdateResult) -> str:
         known_then["rekam_jejak_backdate"] = result.track_record
     if result.news:
         known_then["berita_terbaru"] = result.news
+    if result.market:
+        known_then["breadth_pasar"] = result.market
     horizon = forecast["jangka_hari_bursa"] if forecast else DEFAULT_VERDICT_DAYS
     end_text = f"penutupan {forecast['sampai_tanggal']} (H+{horizon})" if forecast else f"penutupan H+{horizon} hari bursa"
     sections = [
@@ -149,17 +167,40 @@ def build_prompt(result: BackdateResult) -> str:
             "sebelumnya benar untuk saham ini, dan apakah target harga AI sebelumnya meleset lebih kecil atau lebih besar "
             "dari prediksi statistik. Kalau suatu sumber sering salah, kurangi kepercayaan padanya, dan katakan.)"
         )
+    if result.market:
+        sections.append(
+            "**Breadth pasar** (dari breadth_pasar: rasio saham naik vs turun, sektor terkuat dan terlemah, nilai "
+            "transaksi; apakah kenaikan/penurunan IHSG merata atau hanya ditopang sedikit saham/sektor)"
+        )
     if result.news:
         sections.append(
             "**Berita** (dari berita_terbaru: sentimen dan 1-2 judul yang paling relevan; apakah mendukung atau "
             "bertentangan dengan teknikal)"
         )
+    plan = (
+        "apa artinya bagi investor saham secara umum: lebih agresif, selektif, atau defensif"
+        if index
+        else "rencana masuk/keluar yang masuk akal"
+    )
     sections += [
         "**Penilaian AI** (gabungkan teknikal, prediksi, rekam jejak"
+        + (", breadth pasar" if result.market else "")
         + (", berita" if result.news else "")
-        + ": setuju atau tidak dengan sinyal sistem dan kenapa; rencana masuk/keluar yang masuk akal)",
+        + f": setuju atau tidak dengan sinyal sistem dan kenapa; {plan})",
         "**Risiko** (1-2 poin)",
     ]
+    if index:
+        price_word = "level IHSG"
+        level = round(result.snapshot.close)
+        price_format = (
+            "Tulis level sebagai angka bulat poin indeks tanpa titik/koma ribuan, "
+            f"mis. target={level}; rentang={round(level * 0.98)}-{round(level * 1.02)} (contoh format saja)."
+        )
+    else:
+        price_word = "harga"
+        price_format = (
+            "Tulis harga sebagai angka bulat rupiah tanpa titik/koma ribuan, mis. target=4250; rentang=4100-4400."
+        )
     numbered = "".join(f"{i}. {s}\n" for i, s in enumerate(sections, start=1))
     return (
         f"Data {result.symbol} per penutupan {result.trading_date} (returns_pct dalam %, "
@@ -172,11 +213,11 @@ def build_prompt(result: BackdateResult) -> str:
         "Lalu tutup dengan SATU baris terakhir persis berformat ini (tanpa teks lain di baris itu):\n"
         f"PENILAIAN: sinyal=<BUY|HOLD|SELL>; keyakinan=<0-100>; arah=<NAIK|TURUN|DATAR>; jangka={horizon}; "
         "target=<harga>; rentang=<bawah>-<atas>\n"
-        f"arah = perkiraan kamu untuk harga {horizon} hari bursa ke depan "
+        f"arah = perkiraan kamu untuk {price_word} {horizon} hari bursa ke depan "
         "(DATAR bila perubahannya kira-kira di bawah 0,5%).\n"
-        f"target = perkiraan harga {end_text} menurut penilaianmu sendiri (boleh berbeda dari prediksi statistik, "
-        "pakai rekam jejak untuk menimbang); rentang = batas bawah dan atas yang menurutmu 80% kemungkinan memuat "
-        "harga itu. Tulis harga sebagai angka bulat rupiah tanpa titik/koma ribuan, mis. target=4250; rentang=4100-4400."
+        f"target = perkiraan {price_word} {end_text} menurut penilaianmu sendiri (boleh berbeda dari prediksi "
+        "statistik, pakai rekam jejak untuk menimbang); rentang = batas bawah dan atas yang menurutmu 80% "
+        f"kemungkinan memuat {price_word} itu. {price_format}"
     )
 
 
@@ -250,7 +291,8 @@ def summarize(result: BackdateResult) -> AISummary:
         raise LLMNotConfiguredError("AI belum di-setup. Jalankan: uv run stockai llm setup")
 
     llm = create_chat_model(temperature=0.2, max_tokens=MAX_SUMMARY_TOKENS)
-    reply = llm.invoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=build_prompt(result))])
+    system = SYSTEM_PROMPT_IHSG if is_index(result) else SYSTEM_PROMPT
+    reply = llm.invoke([SystemMessage(content=system), HumanMessage(content=build_prompt(result))])
     text = reply.content if isinstance(reply.content, str) else "".join(
         part.get("text", "") if isinstance(part, dict) else str(part) for part in reply.content
     )

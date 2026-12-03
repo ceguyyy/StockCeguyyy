@@ -65,6 +65,7 @@ def _ai_inputs(result: dict[str, Any]) -> dict[str, Any]:
         "forecast_days": forecast.get("horizon"),
         "track_record": (result.get("track_record") or {}).get("analisa_sebelumnya", 0),
         "news": (result.get("news") or {}).get("jumlah_artikel", 0),
+        "breadth": bool(result.get("market")),
     }
 
 
