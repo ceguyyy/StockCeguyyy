@@ -25,6 +25,52 @@ logger = logging.getLogger(__name__)
 # Lazy import Firecrawl
 _firecrawl_client = None
 
+# Firecrawl search-only (no page scraping) costs about 2 credits per 10 results,
+# so stay at 10: scraping every result would cost ~1 extra credit each.
+FIRECRAWL_SEARCH_LIMIT = 10
+FIRECRAWL_SOURCES = {
+    "kontan.co.id": "Kontan",
+    "bisnis.com": "Bisnis.com",
+    "cnbcindonesia.com": "CNBC Indonesia",
+    "detik.com": "Detik Finance",
+    "kompas.com": "Kompas",
+    "idnfinancials": "IDN Financials",
+    "investor.id": "Investor.id",
+    "idxchannel.com": "IDX Channel",
+    "emitennews.com": "EmitenNews",
+    "yahoo": "Yahoo Finance",
+}
+_RELATIVE_DATE_RE = re.compile(r"(\d+)\s+(minute|hour|day|week|month)s?\s+ago", re.IGNORECASE)
+_RELATIVE_UNITS = {"minute": "minutes", "hour": "hours", "day": "days", "week": "weeks"}
+
+
+def parse_relative_date(text: str | None, now: datetime | None = None) -> datetime | None:
+    """'10 hours ago' / '2 days ago' (Firecrawl news results) -> aware UTC datetime, else None."""
+    from datetime import timezone
+
+    if not text:
+        return None
+    match = _RELATIVE_DATE_RE.search(text)
+    if not match:
+        return None
+    amount, unit = int(match.group(1)), match.group(2).lower()
+    now = now or datetime.now(timezone.utc)
+    if unit == "month":
+        return now - timedelta(days=30 * amount)
+    return now - timedelta(**{_RELATIVE_UNITS[unit]: amount})
+
+
+def firecrawl_source(url: str, snippet: str = "") -> str:
+    """Portal name from the article URL; Google redirect links fall back to a 'Portal - ' snippet prefix."""
+    for domain, name in FIRECRAWL_SOURCES.items():
+        if domain in url:
+            return name
+    host = urlparse(url).hostname or ""
+    if host and "google." not in host:
+        return host.removeprefix("www.")
+    prefix = snippet.split(" - ", 1)[0].strip() if " - " in snippet[:40] else ""
+    return prefix or "Firecrawl"
+
 
 def _get_firecrawl_client():
     """Lazy load Firecrawl client."""
@@ -36,8 +82,8 @@ def _get_firecrawl_client():
             return None
 
         try:
-            from firecrawl import FirecrawlApp
-            _firecrawl_client = FirecrawlApp(api_key=settings.firecrawl_api_key)
+            from firecrawl import Firecrawl
+            _firecrawl_client = Firecrawl(api_key=settings.firecrawl_api_key)
             logger.info("Initialized Firecrawl client")
         except ImportError:
             logger.warning("Firecrawl not installed, using fallback scrapers")
@@ -631,19 +677,11 @@ class NewsAggregator:
     def fetch_firecrawl_news(
         self,
         symbol: str,
-        max_articles: int = 10,
+        max_articles: int = FIRECRAWL_SEARCH_LIMIT,
     ) -> list[NewsArticle]:
-        """Fetch news using Firecrawl search API.
+        """News about a stock from Firecrawl's news search (titles and snippets, no page scraping).
 
-        Uses Firecrawl to search Indonesian financial news sites
-        for articles about the given stock.
-
-        Args:
-            symbol: Stock symbol
-            max_articles: Maximum articles to fetch
-
-        Returns:
-            List of NewsArticle
+        Returns [] when Firecrawl is not configured or the search fails.
         """
         client = _get_firecrawl_client()
         if client is None:
@@ -652,77 +690,39 @@ class NewsAggregator:
 
         symbol = symbol.upper().replace(".JK", "")
         company_name = self.IDX_COMPANY_NAMES.get(symbol, "")
-
-        # Build search query
-        if company_name:
-            query = f"{symbol} OR {company_name} saham Indonesia"
-        else:
-            query = f"{symbol} saham IDX Indonesia"
-
-        articles = []
+        query = f"{symbol} OR {company_name} saham" if company_name else f"{symbol} saham IDX"
 
         try:
-            # Use Firecrawl search with Indonesian financial sites
             with get_usage_tracker().track("firecrawl"):
-                search_result = client.search(
-                    query=query,
-                    limit=max_articles,
-                    scrape_options={
-                        "formats": ["markdown"],
-                        "onlyMainContent": True,
-                    },
+                result = client.search(
+                    query,
+                    limit=min(max_articles, FIRECRAWL_SEARCH_LIMIT),
+                    sources=["news"],
+                    country="ID",
+                    location="Indonesia",
                 )
-
-            if not search_result or "data" not in search_result:
-                return []
-
-            for item in search_result.get("data", [])[:max_articles]:
-                title = item.get("title", "")
-                url = item.get("url", "")
-                content = item.get("markdown", "") or item.get("description", "")
-
-                # Extract source from URL
-                source = "Firecrawl"
-                if "kontan.co.id" in url:
-                    source = "Kontan"
-                elif "bisnis.com" in url:
-                    source = "Bisnis.com"
-                elif "cnbcindonesia.com" in url:
-                    source = "CNBC Indonesia"
-                elif "detik.com" in url:
-                    source = "Detik Finance"
-                elif "kompas.com" in url:
-                    source = "Kompas"
-                elif "idnfinancials" in url:
-                    source = "IDN Financials"
-                elif "yahoo" in url:
-                    source = "Yahoo Finance"
-
-                # Parse published date if available
-                published_at = None
-                if item.get("publishedDate"):
-                    published_at = self._parse_date(item["publishedDate"])
-
-                # Clean content - take first 500 chars for summary
-                if content and len(content) > 500:
-                    content = content[:500] + "..."
-
-                if title and len(title) > 10:
-                    article = NewsArticle(
-                        title=title,
-                        content=content or title,
-                        source=source,
-                        url=url,
-                        published_at=published_at,
-                        symbol=symbol,
-                    )
-                    articles.append(article)
-
-            logger.info(f"Fetched {len(articles)} articles from Firecrawl for {symbol}")
-
         except Exception as e:
             logger.warning(f"Error fetching Firecrawl news: {e}")
+            return []
 
+        articles = []
+        for item in getattr(result, "news", None) or []:
+            title = (item.title or "").strip()
+            url = item.url or ""
+            snippet = (item.snippet or "").strip()
+            if len(title) <= 10 or not url:
+                continue
+            articles.append(
+                NewsArticle(
+                    title=title,
+                    content=snippet or title,
+                    source=firecrawl_source(url, snippet),
+                    url=url,
+                    published_at=parse_relative_date(item.date) or self._parse_date(item.date or ""),
+                    symbol=symbol,
+                )
+            )
+        logger.info(f"Fetched {len(articles)} articles from Firecrawl for {symbol}")
         return articles
 
     def fetch_all(
